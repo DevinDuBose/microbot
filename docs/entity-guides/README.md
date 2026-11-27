@@ -11,8 +11,11 @@ Each guide lists known pitfalls when working with one specific game entity type.
 | Items (inventory, bank, ground, equipment, shops) | [items.md](items.md) | Any code calling `Rs2Inventory`, `Rs2Bank`, `Rs2Equipment`, `Rs2GroundItem`, `Rs2Shop`, or `Rs2DepositBox` interaction helpers, or any helper that takes a list of item names and applies a single action to all of them |
 | Movement (walker, minimap, pathing) | [movement.md](movement.md) | Any code calling or modifying `Rs2Walker`, `Rs2MiniMap`, shortest-path marker handling, or minimap/canvas walk-click logic |
 | Objects (game, wall, ground and decorative objects) | [objects.md](objects.md) | Any code calling `Rs2TileObjectModel.click`, `Microbot.getRs2TileObjectCache().query().interact(...)`, or migrating calls off `Rs2GameObject` |
+| NPCs, players and ground items on screen | [npcs.md](npcs.md) | Any code sending a click to an NPC, player or ground item through `Microbot.doInvoke`, or modifying `Rs2NpcModel.click`, `Rs2Npc.interact`, `Rs2Player` player actions or `Rs2TileItemModel.click` |
 | Death (graves, Death's Office, recovery) | [death.md](death.md) | Any code calling or modifying `Rs2Death`, `DeathRecoveryEvent`, `DeathEvent`, or handling graves, retrieval fees, and post-death item recovery |
 | Worlds (selection, ping, hopping) | [worlds.md](worlds.md) | Any code measuring world latency, testing world reachability, selecting worlds based on network availability, or reading the local player while logging in or hopping |
+
+Equip with the verb the item exposes (`Equip` on the cattleprod): [items gotcha 25](items.md#25-equip-an-item-with-the-verb-it-actually-exposes).
 
 Ground-item pickup: [propagate dispatch failures](items.md#11-propagate-ground-item-dispatch-failures) and [preserve explicit Take](items.md#12-preserve-an-explicit-ground-item-take-when-a-widget-is-selected).
 
@@ -39,6 +42,14 @@ A missing scene tile means no path: [movement gotcha 29](movement.md#29-null-che
 Scene walk clicks must not land under the side panel, chatbox or minimap: [movement gotcha 30](movement.md#30-in-resizable-mode-the-viewport-runs-under-the-side-panel-chatbox-and-minimap).
 
 Can't-reach recovery walks to the template tile, off the client thread: [movement gotcha 34](movement.md#34-walk-cant-reach-recovery-to-the-template-tile-off-the-client-thread).
+
+A door beside a refused edge owns it for one claim window, then the edge is learned for this walk: [movement gotcha 35](movement.md#35-a-door-next-to-a-walled-edge-does-not-always-own-that-edge).
+
+A clicked home teleport needs its cast animation before the landing wait: [movement gotcha 36](movement.md#36-a-clicked-home-teleport-is-not-a-cast-that-started).
+
+A can't-reach recovery walk that ends within 2 tiles of the object still sends the click: [movement gotcha 37](movement.md#37-a-cant-reach-recovery-walk-that-ends-beside-the-object-still-clicks-it).
+
+A path tile read off the client thread can lose its WorldView: [movement gotcha 38](movement.md#38-a-tile-held-off-the-client-thread-can-lose-its-worldview).
 
 ## Format
 

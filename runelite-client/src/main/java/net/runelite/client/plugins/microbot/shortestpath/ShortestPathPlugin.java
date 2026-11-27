@@ -96,7 +96,7 @@ import java.util.regex.Pattern;
         description = "Draws the shortest path to a chosen destination on the map (right click a spot on the world map to use)",
         tags = {"pathfinder", "map", "waypoint", "navigation", "microbot"},
         enabledByDefault = false,
-        version = "1.0.8",
+        version = "1.0.9",
         alwaysOn = true
 )
 public class ShortestPathPlugin extends Plugin {
@@ -273,7 +273,7 @@ public class ShortestPathPlugin extends Plugin {
         clientToolbar.addNavigation(pohNavButton);
 
         Rs2Walker.setConfig(config);
-        shortestPathScript = new ShortestPathScript(this::setTarget, this::showWalkingNotice);
+        shortestPathScript = new ShortestPathScript(this::setTarget, this::showWalkingNotice, this::showUnreachableNotice);
         shortestPathScript.run(config);
 
         overlayManager.add(walkingNoticeOverlay);
@@ -394,16 +394,18 @@ public class ShortestPathPlugin extends Plugin {
         final long scheduleTime = System.currentTimeMillis();
         getClientThread().invokeLater(() -> {
             if (pathRequestRevision.get() != requestRevision || finalExecutor.isShutdown()) {
-                return;
+                return true;
             }
             long invokeLaterDelay = System.currentTimeMillis() - scheduleTime;
             long refreshStart = System.currentTimeMillis();
-            pathfinderConfig.refresh();
+            if (!pathfinderConfig.tryRefresh()) {
+                return false;
+            }
             long refreshTime = System.currentTimeMillis() - refreshStart;
             pathfinderConfig.filterLocations(ends, canReviveFiltered);
             synchronized (pathfinderMutex) {
                 if (pathRequestRevision.get() != requestRevision || finalExecutor.isShutdown()) {
-                    return;
+                    return true;
                 }
                 if (ends.isEmpty()) {
                     setTarget(null);
@@ -414,6 +416,7 @@ public class ShortestPathPlugin extends Plugin {
             }
             log.info("[ShortestPath] restartPathfinding: invokeLater delay={}ms, config.refresh={}ms",
                     invokeLaterDelay, refreshTime);
+            return true;
         });
     }
 
@@ -659,8 +662,9 @@ public class ShortestPathPlugin extends Plugin {
     void handlePendingLoginRefresh() {
         if (pendingLoginRefresh && pathfinderConfig != null) {
             try {
-                pathfinderConfig.refresh();
-                pendingLoginRefresh = false;
+                if (pathfinderConfig.tryRefresh()) {
+                    pendingLoginRefresh = false;
+                }
             } catch (Exception e) {
                 log.warn("[ShortestPath] post-login refresh failed", e);
             }
@@ -1110,6 +1114,7 @@ public class ShortestPathPlugin extends Plugin {
         if (entry.getOption().equals(SET) && entry.getTarget().equals(TARGET)) {
             WorldPoint worldPoint = getClickedWalkablePoint("Target");
             if (worldPoint != null) {
+                walkingNoticeOverlay.clear();
                 shortestPathScript.setTriggerWalker(worldPoint);
             }
         }
@@ -1491,6 +1496,18 @@ public class ShortestPathPlugin extends Plugin {
             String message = WalkingNoticeOverlay.messageFor(notice, config.toggleWalkingHotkey());
             client.addChatMessage(net.runelite.api.ChatMessageType.GAMEMESSAGE, "", message, "");
             walkingNoticeOverlay.show(message);
+        });
+    }
+
+    private void showUnreachableNotice(String reason) {
+        final ShortestPathScript source = shortestPathScript;
+        getClientThread().invokeLater(() -> {
+            if (source != shortestPathScript || source.getTriggerWalker() != null || !Microbot.isLoggedIn()) {
+                return;
+            }
+            String message = "Web Walker: " + reason;
+            client.addChatMessage(net.runelite.api.ChatMessageType.GAMEMESSAGE, "", message, "");
+            walkingNoticeOverlay.show(message, WalkingNoticeOverlay.UNREACHABLE_DISPLAY_SECONDS);
         });
     }
 

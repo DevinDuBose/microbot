@@ -79,6 +79,7 @@ public class Rs2TileObjectModel implements TileObject, IEntity {
     }
 
     static final int MAX_INTERACT_DISTANCE = 51;
+    static final int CANT_REACH_RECOVERY_DISTANCE = 2;
 
     @Getter
     private final TileObjectType tileObjectType;
@@ -179,7 +180,7 @@ public class Rs2TileObjectModel implements TileObject, IEntity {
 
     @Override
     public @Nullable Point getMinimapLocation() {
-        return tileObject.getMinimapLocation();
+        return Microbot.getClientThread().runOnClientThreadOptional(tileObject::getMinimapLocation).orElse(null);
     }
 
     @Override
@@ -406,12 +407,12 @@ public class Rs2TileObjectModel implements TileObject, IEntity {
     public boolean hover() {
         if (!Rs2AntibanSettings.naturalMouse) {
             if (Rs2AntibanSettings.devDebug) {
-                Microbot.log("Natural mouse is not enabled, can't hover");
+                Microbot.log("Hover skipped: 'Aim Clicks From Cursor' is off in Antiban > Mouse");
             }
             return false;
         }
-        Rectangle clickbox = Rs2UiHelper.getObjectClickbox(tileObject);
-        if (Rs2UiHelper.isFallbackRectangle(clickbox)) {
+        Rectangle clickbox = Rs2UiHelper.clearHoverArea(Rs2UiHelper.getObjectClickbox(tileObject));
+        if (clickbox == null) {
             return false;
         }
         Point point = Rs2UiHelper.getClickingPoint(clickbox, true);
@@ -487,8 +488,15 @@ public class Rs2TileObjectModel implements TileObject, IEntity {
         int attempt = CantReachTargetRecovery.countAttempt();
         Microbot.log("[Interact] can't-reach recovery: walking to object " + getId()
                 + " at " + objectLocation + " (attempt " + attempt + ")");
-        if (!CantReachTargetRecovery.walkTo(objectLocation, 2)) {
-            return false;
+        if (!CantReachTargetRecovery.walkTo(objectLocation, CANT_REACH_RECOVERY_DISTANCE)) {
+            int distance = distanceToPlayer();
+            if (!CantReachTargetRecovery.withinRange(distance, CANT_REACH_RECOVERY_DISTANCE)) {
+                return false;
+            }
+            Microbot.log("[Interact] can't-reach recovery: walk to object " + getId()
+                    + " ended " + distance + " tile(s) away, clicking it from here (attempt " + attempt + ")");
+            Microbot.cantReachTarget = false;
+            return true;
         }
         Microbot.pauseAllScripts.compareAndSet(true, false);
         CantReachTargetRecovery.reset();
@@ -522,25 +530,11 @@ public class Rs2TileObjectModel implements TileObject, IEntity {
      * Clicks this object with the given action, or with its first option when the action is null or empty.
      * An action the object does not have is refused rather than replaced by the first option,
      * unless a widget is selected, in which case the selected item or spell is used on the object.
-     * Rs2GameObject.clickObject delegates here.
      *
      * @param action the action to perform (e.g., "Open", "Climb")
      * @return true if the interaction was sent, false otherwise
      */
     public boolean click(String action) {
-        return click(action, false);
-    }
-
-    /**
-     * Rs2GameObject's old behaviour: sends the first option when the object does not have the action.
-     * Only Rs2GameObject.clickObject should call this; it goes when Rs2GameObject is removed.
-     */
-    @Deprecated(since = "2.6.44", forRemoval = true)
-    public boolean clickOrFirstOption(String action) {
-        return click(action, true);
-    }
-
-    private boolean click(String action, boolean firstOptionIfMissing) {
         try {
             WorldView worldView = getWorldView();
             if (worldView == null) {
@@ -571,14 +565,9 @@ public class Rs2TileObjectModel implements TileObject, IEntity {
                         }
                     }
                     if (index == -1 && !widgetSelected) {
-                        if (!firstOptionIfMissing) {
-                            log.warn("Failed to interact with object {} ({}) - action '{}' not found, actions are {}",
-                                    getId(), objComp.getName(), action, Arrays.toString(actions));
-                            return false;
-                        }
-                        log.warn("Object {} ({}) has no '{}' action, sending its first option; the query API refuses this",
-                                getId(), objComp.getName(), action);
-                        index = 0;
+                        log.warn("Failed to interact with object {} ({}) - action '{}' not found, actions are {}",
+                                getId(), objComp.getName(), action, Arrays.toString(actions));
+                        return false;
                     }
                 }
 
@@ -699,15 +688,10 @@ public class Rs2TileObjectModel implements TileObject, IEntity {
     }
 
     private Rectangle clearClickArea() {
-        Rectangle clickbox = Rs2UiHelper.getObjectClickbox(tileObject);
-        if (Rs2UiHelper.isFallbackRectangle(clickbox)) {
-            return clickbox;
-        }
-        return Rs2UiHelper.clearOfInterfaces(clickbox, Rs2UiHelper.sceneViewportBounds(),
-                Rs2UiHelper.visibleSceneOverlayBounds());
+        return Rs2UiHelper.clearClickArea(Rs2UiHelper.getObjectClickbox(tileObject));
     }
 
-    static final int COVERED_TURN_MAX_ANGLE = 5;
+    static final int COVERED_TURN_MAX_ANGLE = Rs2UiHelper.COVERED_TURN_MAX_ANGLE;
     static final int COVERED_WALK_DISTANCE = 2;
     static final long COVERED_WARN_INTERVAL_MS = 10_000;
     private static int lastCoveredWarnId = -1;

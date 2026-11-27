@@ -2,9 +2,11 @@ package net.runelite.client.plugins.microbot;
 
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
+import net.runelite.api.ChatMessageType;
 import net.runelite.api.coords.WorldPoint;
 import net.runelite.api.gameval.InterfaceID;
 import net.runelite.api.widgets.Widget;
+import net.runelite.client.callback.ClientThread;
 import net.runelite.client.plugins.Plugin;
 import net.runelite.client.plugins.PluginDescriptor;
 import net.runelite.client.plugins.PluginManager;
@@ -39,6 +41,7 @@ public abstract class Script extends Global implements IScript {
     static final long EXECUTOR_KEEP_ALIVE_SECONDS = 60;
     private final AtomicBoolean startAnnounced = new AtomicBoolean();
     private final AtomicBoolean pauseWaitAnnounced = new AtomicBoolean();
+    private volatile String announcedPauseWaitName;
 
     private void announceStart() {
         if (ScriptPauseController.isPaused()) {
@@ -55,7 +58,27 @@ public abstract class Script extends Global implements IScript {
             if (!ScriptPauseController.markPauseWaitAnnounced(name)) {
                 return;
             }
-            Microbot.log(name + " is waiting: scripts are paused. Click the amber play button next to the Enable/Disable Input button to resume.", Level.WARN);
+            announcedPauseWaitName = name;
+            String message = name + " is waiting: scripts are paused. Click the amber play button next to the Enable/Disable Input button to resume.";
+            Microbot.log(message, Level.WARN);
+            Microbot.status = ScriptPauseController.PAUSED_STATUS;
+            ClientThread clientThread = Microbot.getClientThread();
+            if (clientThread != null) {
+                clientThread.invokeLater(() -> {
+                    if (ScriptPauseController.isPaused() && Microbot.isLoggedIn()) {
+                        Microbot.getClient().addChatMessage(ChatMessageType.GAMEMESSAGE, "", message, "");
+                    }
+                });
+            }
+        }
+    }
+
+    private void resetPauseWaitAnnouncement() {
+        pauseWaitAnnounced.set(false);
+        String name = announcedPauseWaitName;
+        announcedPauseWaitName = null;
+        if (name != null) {
+            ScriptPauseController.clearPauseWaitAnnounced(name);
         }
     }
 
@@ -166,7 +189,7 @@ public abstract class Script extends Global implements IScript {
      */
     public void shutdown() {
         startAnnounced.set(false);
-        pauseWaitAnnounced.set(false);
+        resetPauseWaitAnnouncement();
         synchronized (lifecycleLock) {
             ScriptHeartbeatRegistry.remove(this.getClass().getName());
             heartbeatRecorded = false;
@@ -193,7 +216,10 @@ public abstract class Script extends Global implements IScript {
     /**
      * Default pre-loop guard invoked by script schedulers.
      * Returns {@code false} to pause a loop when a blocking event is executing, scripts are paused,
-     * tutorial island is incomplete, or the current thread is interrupted.
+     * the current thread is interrupted, or the game is not ready:
+     * logged out, loading, hopping, or logged in before the local player has a world location.
+     * Scripts that must act while logged out override {@link #runsWhileLoggedOut()}.
+     * On tutorial island it skips the blocking-event, pause and takeover checks and returns whether the game is ready.
      * When logged in, it also turns run on if auto-run is enabled, energy is above
      * {@link Microbot#runEnergyThreshold} and no blocking interface is open (see {@link #isBlockingInterfaceOpen()}).
      */
@@ -217,7 +243,7 @@ public abstract class Script extends Global implements IScript {
         }
 
         if (Microbot.isLoggedIn() && !Rs2Player.hasCompletedTutorialIsland())
-            return true;
+            return isGameReady();
 
         if (Rs2Player.hasCompletedTutorialIsland() && Microbot.getBlockingEventManager().shouldBlockAndProcess()) {
             // A blocking event was found & is executing
@@ -234,6 +260,8 @@ public abstract class Script extends Global implements IScript {
             return false;
         if (Thread.currentThread().isInterrupted())
             return false;
+        if (!isGameReady())
+            return false;
 
         if (Microbot.isLoggedIn()) {
             boolean hasRunEnergy = Microbot.getClientThread().runOnClientThreadOptional(() -> Microbot.getClient().getEnergy()).orElse(0) > Microbot.runEnergyThreshold;
@@ -246,7 +274,15 @@ public abstract class Script extends Global implements IScript {
             Microbot.getConfigManager().setConfiguration(MicrobotConfig.configGroup, MicrobotConfig.keyEnableAutoRunOn, Microbot.enableAutoRunOn);
             Microbot.getConfigManager().setConfiguration(MicrobotConfig.configGroup, MicrobotConfig.keyUseStaminaPotsIfNeeded, Microbot.useStaminaPotsIfNeeded);
         }
-        return true;
+        return isGameReady();
+    }
+
+    protected boolean runsWhileLoggedOut() {
+        return false;
+    }
+
+    private boolean isGameReady() {
+        return runsWhileLoggedOut() || (Microbot.isLoggedIn() && Rs2Player.getWorldLocation() != null);
     }
 
     protected void trace(String key, Object value) {

@@ -5,17 +5,22 @@ import java.util.concurrent.Callable;
 import net.runelite.api.Client;
 import net.runelite.api.GameState;
 import net.runelite.api.events.GameStateChanged;
+import net.runelite.api.coords.WorldPoint;
 import net.runelite.api.events.VarbitChanged;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.eventbus.EventBus;
 import org.junit.Before;
 import org.junit.Test;
+import org.mockito.MockedStatic;
+import net.runelite.client.plugins.microbot.util.player.Rs2Player;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -25,6 +30,7 @@ public class Rs2PlayerStateCacheTest
 {
 	private static final int VARP_ID = 100;
 	private static final int VARBIT_ID = 200;
+	private static final int UNKNOWN_VARBIT_ID = 16971;
 	private static final int VARP_COUNT = 5996;
 
 	private Client client;
@@ -75,6 +81,51 @@ public class Rs2PlayerStateCacheTest
 		assertEquals(6, cache.getVarbitValue(VARBIT_ID));
 
 		verify(client, times(2)).getVarbitValue(VARBIT_ID);
+	}
+
+	@Test
+	public void unknownVarbitReturnsZeroWithoutCaching()
+	{
+		when(client.getGameState()).thenReturn(GameState.LOGGED_IN);
+		when(client.getVarbitValue(UNKNOWN_VARBIT_ID))
+			.thenThrow(new IndexOutOfBoundsException("Varbit 16971 does not exist"));
+
+		assertEquals(0, cache.getVarbitValue(UNKNOWN_VARBIT_ID));
+		assertEquals(0, cache.getVarbitValue(UNKNOWN_VARBIT_ID));
+
+		verify(client, times(2)).getVarbitValue(UNKNOWN_VARBIT_ID);
+	}
+
+	@Test
+	public void isValidVarbitIdRejectsUnknownAndNegativeIds()
+	{
+		when(client.getVarbitValue(UNKNOWN_VARBIT_ID))
+			.thenThrow(new IndexOutOfBoundsException("Varbit 16971 does not exist"));
+		when(client.getVarbitValue(VARBIT_ID)).thenReturn(0);
+
+		assertEquals(Optional.of(true), cache.isValidVarbitId(VARBIT_ID));
+		assertEquals(Optional.of(false), cache.isValidVarbitId(UNKNOWN_VARBIT_ID));
+		assertEquals(Optional.of(false), cache.isValidVarbitId(-1));
+		verify(client, never()).getVarbitValue(-1);
+	}
+
+	@Test
+	public void isValidVarbitIdAcceptsIdWhileVarbitTableIsUnloaded()
+	{
+		when(client.getVarbitValue(VARBIT_ID)).thenThrow(new NullPointerException());
+
+		assertEquals(Optional.of(true), cache.isValidVarbitId(VARBIT_ID));
+	}
+
+	@Test
+	public void isValidVarbitIdIsEmptyWhenClientThreadUnavailable()
+	{
+		ClientThread unavailable = mock(ClientThread.class);
+		when(unavailable.runOnClientThreadOptional(any())).thenReturn(Optional.empty());
+		Rs2PlayerStateCache stalled = new Rs2PlayerStateCache(eventBus, client, unavailable);
+
+		assertEquals(Optional.empty(), stalled.isValidVarbitId(VARBIT_ID));
+		assertEquals(Optional.of(false), stalled.isValidVarbitId(-1));
 	}
 
 	@Test
@@ -314,5 +365,24 @@ public class Rs2PlayerStateCacheTest
 		when(client.getVarbitValue(VARBIT_ID)).thenReturn(0);
 
 		assertEquals(0, cache.getVarbitValue(VARBIT_ID));
+	}
+
+	@Test
+	public void localPlayerPositionIsReReadAfterGameStateChangeEvenIfTickCountDrops()
+	{
+		WorldPoint lumbridge = new WorldPoint(3222, 3218, 0);
+		try (MockedStatic<Rs2Player> player = mockStatic(Rs2Player.class))
+		{
+			when(client.getTickCount()).thenReturn(5000);
+			player.when(Rs2Player::getWorldLocation_Internal).thenReturn(null);
+			assertNull(cache.getLocalPlayerPosition());
+
+			setGameState(GameState.HOPPING);
+			setGameState(GameState.LOGGED_IN);
+			when(client.getTickCount()).thenReturn(3);
+			player.when(Rs2Player::getWorldLocation_Internal).thenReturn(lumbridge);
+
+			assertEquals(lumbridge, cache.getLocalPlayerPosition());
+		}
 	}
 }

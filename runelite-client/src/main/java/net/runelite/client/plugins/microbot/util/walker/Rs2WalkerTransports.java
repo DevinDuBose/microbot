@@ -29,6 +29,7 @@ import net.runelite.client.plugins.microbot.util.dialogues.Rs2Dialogue;
 import net.runelite.client.plugins.microbot.util.equipment.Rs2Equipment;
 import net.runelite.client.plugins.microbot.api.tileobject.Rs2ObjectIds;
 import net.runelite.client.plugins.microbot.api.tileobject.models.Rs2TileObjectModel;
+import net.runelite.client.plugins.microbot.util.input.InputArbiter;
 import net.runelite.client.plugins.microbot.util.inventory.Rs2Inventory;
 import net.runelite.client.plugins.microbot.util.inventory.Rs2ItemModel;
 import net.runelite.client.plugins.microbot.util.keyboard.Rs2Keyboard;
@@ -90,6 +91,7 @@ import net.runelite.client.ui.overlay.worldmap.WorldMapPoint;
 import net.runelite.client.ui.overlay.worldmap.WorldMapPointManager;
 import javax.inject.Named;
 import java.awt.*;
+import java.time.Instant;
 import java.util.*;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
@@ -147,6 +149,15 @@ final class Rs2WalkerTransports {
         WorldPoint pl = Rs2Player.getWorldLocation();
         return pl != null && pl.getPlane() == dest.getPlane()
                 && pl.distanceTo2D(dest) <= maxInclusiveChebyshev;
+    }
+
+    static boolean isTeleportAlreadyLanded(WorldPoint player, WorldPoint destination, WorldPoint lastHandledDestination) {
+        if (player == null || destination == null || player.getPlane() != destination.getPlane()) {
+            return false;
+        }
+        int distance = player.distanceTo2D(destination);
+        return distance < TELEPORT_NEAR_SKIP_CHEBYSHEV
+                || (distance < OFFSET && destination.equals(lastHandledDestination));
     }
 
     private static void waitForSamePlaneTransportStart(Transport transport, WorldPoint before) {
@@ -213,9 +224,19 @@ final class Rs2WalkerTransports {
         if (verdict == TransportDispatchTrace.Verdict.HANDLED) {
             transportRefusalLedger.clear(origin, destination);
         } else if (verdict == TransportDispatchTrace.Verdict.REFUSED_AFTER_INTERACTION) {
-            struckOut = registerTransportRefusal(origin, destination, "interaction-refused");
+            struckOut = registerTransportRefusal(transport, origin, destination, "interaction-refused");
+        } else if (isTeleportItemHandlerFailure(transport, verdict, trace)) {
+            struckOut = registerTransportFallThrough(transport, origin, destination, trace.reason());
         }
         return new DispatchResult(handled, verdict, trace, struckOut);
+    }
+
+    static boolean isTeleportItemHandlerFailure(Transport transport, TransportDispatchTrace.Verdict verdict,
+                                                TransportDispatchTrace trace) {
+        return transport != null && trace != null
+                && transport.getType() == TransportType.TELEPORTATION_ITEM
+                && verdict == TransportDispatchTrace.Verdict.REFUSED_WITHOUT_INTERACTION
+                && trace.refusal() == TransportDispatchTrace.Refusal.HANDLER_FAILED;
     }
 
     static boolean dispatchRecoveryTransport(List<WorldPoint> path, int index) {
@@ -232,7 +253,10 @@ final class Rs2WalkerTransports {
             return false;
         }
         Transport transport = selection.get().getLocalExecutionTransport();
-        return registerTransportFallThrough(refusalOrigin(transport, path, selection.get()),
+        if (isTeleportItemHandlerFailure(transport, result.verdict, result.trace)) {
+            return false;
+        }
+        return registerTransportFallThrough(transport, refusalOrigin(transport, path, selection.get()),
                 transport.getDestination(), result.trace.reason());
     }
 
@@ -360,7 +384,8 @@ final class Rs2WalkerTransports {
                     }
                 }
                 if (TransportType.isTeleport(transport.getType(), transport.getOrigin())) {
-                    if (isPlayerWithinChebyshevOf(transport.getDestination(), TELEPORT_NEAR_SKIP_CHEBYSHEV)) {
+                    if (isTeleportAlreadyLanded(plOriginLoop, transport.getDestination(),
+                            routeState.lastTransportDestinationLocation)) {
                         log.debug("[Walker] skip {}: already near destination", transport.getDisplayInfo());
                         noteDeliberateSkip(TransportDispatchTrace.DeliberateSkip.ALREADY_AT_DESTINATION);
                         continue;
@@ -555,11 +580,11 @@ final class Rs2WalkerTransports {
                                             && !transport.getDisplayInfo().isBlank()) {
                                         effectiveTravelMode = Rs2TerminalTravelMode.DIALOGUE_DESTINATION;
                                     }
+                                    final int terminalDestinationIndex = precomputedIndexOfDest;
                                     if (!selectTerminalTravelDialogueDestination(
-                                            transport, effectiveTravelMode)) {
+                                            transport, effectiveTravelMode, path, terminalDestinationIndex)) {
                                         break originLoop;
                                     }
-                                    final int terminalDestinationIndex = precomputedIndexOfDest;
                                     if (awaitTerminalTravelLanding(
                                             transport, path, terminalDestinationIndex)) {
                                         return finishHandledTransport(transport);
@@ -593,11 +618,11 @@ final class Rs2WalkerTransports {
                                     final TileObject selectedTerminalObject = terminalObject;
                                     if (attemptObserved(transport, () -> Rs2WalkerSceneObjects.interact(
                                         selectedTerminalObject, objectAction))) {
+                                        final int terminalDestinationIndex = precomputedIndexOfDest;
                                         if (!selectTerminalTravelDialogueDestination(
-                                                transport, terminalTravelMode)) {
+                                                transport, terminalTravelMode, path, terminalDestinationIndex)) {
                                             break originLoop;
                                         }
-                                        final int terminalDestinationIndex = precomputedIndexOfDest;
                                         if (awaitTerminalTravelLanding(
                                             transport, path, terminalDestinationIndex)) {
                                             return finishHandledTransport(transport);
@@ -751,13 +776,6 @@ final class Rs2WalkerTransports {
                         }
                     }
 
-                    if (transport.getType() == TransportType.WILDERNESS_OBELISK) {
-                        if (attemptObserved(transport, () -> handleWildernessObelisk(transport))) {
-                            sleepTickJitter(2);
-                            return finishHandledTransport(transport);
-                        }
-                    }
-
                     if (transport.getType() == TransportType.GNOME_GLIDER) {
                         if (attemptObserved(transport, () -> handleGlider(transport))) {
                             sleepUntil(() -> !Rs2Player.isAnimating());
@@ -801,10 +819,15 @@ final class Rs2WalkerTransports {
                     }
 
                     if (transport.getType() == TransportType.TELEPORTATION_SPELL) {
+                        Instant animationBeforeCast = Rs2Player.lastAnimationTime;
                         if (attemptObserved(transport, () -> handleTeleportSpell(transport))) {
                             boolean landed;
-                            if (isLumbridgeHomeTeleport(transport)) {
-                                landed = sleepUntilTrue(() -> isPlayerWithinChebyshevOf(transport.getDestination(), OFFSET), 600, 35000);
+                            if (isHomeTeleport(transport)) {
+                                landed = settleHomeTeleport(transport, awaitHomeTeleportLanding(
+                                        () -> animationStartedAfter(animationBeforeCast, Rs2Player.lastAnimationTime),
+                                        () -> isPlayerWithinChebyshevOf(transport.getDestination(), OFFSET),
+                                        () -> Thread.currentThread().isInterrupted() || InputArbiter.isHuman(),
+                                        HOME_TELEPORT_CAST_START_TIMEOUT_MS, HOME_TELEPORT_LANDING_TIMEOUT_MS));
                             } else {
                                 sleepUntil(() -> !Rs2Player.isAnimating());
                                 landed = sleepUntilTrue(() -> isPlayerWithinChebyshevOf(transport.getDestination(), OFFSET),
@@ -1003,7 +1026,8 @@ final class Rs2WalkerTransports {
         return transportRefusalLedger.strikes(origin, destination);
     }
 
-    static boolean registerTransportRefusal(WorldPoint origin, WorldPoint destination, String mode) {
+    static boolean registerTransportRefusal(Transport transport, WorldPoint origin, WorldPoint destination,
+                                            String mode) {
         if (origin == null || destination == null) {
             return false;
         }
@@ -1014,11 +1038,12 @@ final class Rs2WalkerTransports {
                     strikes, TransportRefusalLedger.STRIKE_LIMIT);
             return false;
         }
-        strikeOutTransport(origin, destination, mode, TransportRefusalLedger.STRIKE_LIMIT);
+        strikeOutTransport(transport, origin, destination, mode, TransportRefusalLedger.STRIKE_LIMIT);
         return true;
     }
 
-    static boolean registerTransportFallThrough(WorldPoint origin, WorldPoint destination, String reason) {
+    static boolean registerTransportFallThrough(Transport transport, WorldPoint origin, WorldPoint destination,
+                                                String reason) {
         if (origin == null || destination == null) {
             return false;
         }
@@ -1029,7 +1054,7 @@ final class Rs2WalkerTransports {
                     fallThroughs, TransportRefusalLedger.FALL_THROUGH_STRIKE_LIMIT);
             return false;
         }
-        strikeOutTransport(origin, destination, "fall-through " + reason,
+        strikeOutTransport(transport, origin, destination, "fall-through " + reason,
                 TransportRefusalLedger.FALL_THROUGH_STRIKE_LIMIT);
         return true;
     }
@@ -1038,20 +1063,37 @@ final class Rs2WalkerTransports {
         return transportRefusalLedger.fallThroughs(origin, destination);
     }
 
-    private static void strikeOutTransport(WorldPoint origin, WorldPoint destination, String mode, int limit) {
+    private static void strikeOutTransport(Transport transport, WorldPoint origin, WorldPoint destination,
+                                           String mode, int limit) {
         if (Rs2PathApi.learnBlockedEdge(origin, destination, "transport-refused (" + mode + ")")) {
             transportRefusalLedger.recordWalkScopedBlock(origin, destination);
         }
         WebWalkLog.spInfo("transport_strike_out | origin={} dest={} mode={} — {} refusals; "
                         + "blocking transport for this walk and replanning",
                 compactWorldPoint(origin), compactWorldPoint(destination), mode, limit);
+        String teleport = originlessTeleportName(transport);
+        if (teleport != null && Rs2PathApi.blockTeleportForWalk(teleport, "failed " + limit + " times")) {
+            WebWalkLog.spInfo("teleport_failed | {} teleport failed {} times (out of charges, refused by the game "
+                            + "or option not found); not using it again on this walk, taking another route",
+                    teleport, limit);
+            Microbot.status = teleport + " failed, taking another route";
+        }
         recalculatePath();
+    }
+
+    static String originlessTeleportName(Transport transport) {
+        if (transport == null || transport.getOrigin() != null || transport.getDisplayInfo() == null) {
+            return null;
+        }
+        String name = transport.getDisplayInfo().trim();
+        return name.isEmpty() ? null : name;
     }
 
     static void withdrawWalkScopedTransportBlocks() {
         for (WorldPoint[] edge : transportRefusalLedger.drainWalkScopedBlocks()) {
             Rs2PathApi.unlearnBlockedEdge(edge[0], edge[1], "walk-scoped transport strike-out expired");
         }
+        Rs2PathApi.clearWalkBlockedTeleports();
     }
 
     private static boolean waitForPostHandleObjectLanding(Transport transport,
@@ -1254,6 +1296,12 @@ final class Rs2WalkerTransports {
         }
         if (isGuidorGateTransport(transport)) {
             return handleGuidorGateSearch(transport);
+        }
+        if (isFeroxCastleWarsPortalTransport(transport)) {
+            return handleFeroxCastleWarsPortal(transport);
+        }
+        if (isFeroxEnclaveBarrierTransport(transport)) {
+            return handleFeroxEnclaveBarrier(transport);
         }
         if (handleObjectExceptions(transport, tileObject)) return true;
         WorldPoint tdObj = transport.getDestination();
@@ -1552,7 +1600,8 @@ final class Rs2WalkerTransports {
     }
 
     private static boolean selectTerminalTravelDialogueDestination(
-            Transport transport, Rs2TerminalTravelMode mode) {
+            Transport transport, Rs2TerminalTravelMode mode,
+            List<WorldPoint> path, int destinationIndex) {
         if (mode == Rs2TerminalTravelMode.DIRECT) {
             return true;
         }
@@ -1572,9 +1621,9 @@ final class Rs2WalkerTransports {
         // 18:28 runs). Both releases fire early, so a long budget costs nothing when things work —
         // the timeout is reached only when neither dialogue nor landing ever happened.
         final WorldPoint dialogueWaitStart = Rs2Player.getWorldLocation();
-        final WorldPoint terminalDest = transport.getDestination();
         if (!sleepUntil(() -> Rs2Dialogue.hasSelectAnOption()
-                || hasLandedAtTerminalDestination(Rs2Player.getWorldLocation(), dialogueWaitStart, terminalDest),
+                || hasLandedDuringTerminalDialogueWait(
+                        transport, path, destinationIndex, Rs2Player.getWorldLocation(), dialogueWaitStart),
                 12_000)) {
             WebWalkLog.spWarn(
                     "terminal travel destination dialogue did not appear name={} dest={}",
@@ -1582,7 +1631,8 @@ final class Rs2WalkerTransports {
             return false;
         }
         if (!Rs2Dialogue.hasSelectAnOption()
-                && hasLandedAtTerminalDestination(Rs2Player.getWorldLocation(), dialogueWaitStart, terminalDest)) {
+                && hasLandedDuringTerminalDialogueWait(
+                        transport, path, destinationIndex, Rs2Player.getWorldLocation(), dialogueWaitStart)) {
             WebWalkLog.spInfo("terminal travel landed without destination dialogue name={} dest={}",
                     transport.getName(), transport.getDisplayInfo());
             return true;
@@ -1627,6 +1677,22 @@ final class Rs2WalkerTransports {
                 && !player.equals(waitStart)
                 && (waitStart == null
                 || player.distanceTo2D(dest) < waitStart.distanceTo2D(dest));
+    }
+
+    static boolean hasLandedDuringTerminalDialogueWait(Transport transport,
+                                                       List<WorldPoint> path,
+                                                       int destinationIndex,
+                                                       WorldPoint player,
+                                                       WorldPoint waitStart) {
+        if (transport == null || player == null) {
+            return false;
+        }
+        if (hasLandedAtTerminalDestination(player, waitStart, transport.getDestination())) {
+            return true;
+        }
+        return !player.equals(waitStart)
+                && !hasReachedTerminalTravelLanding(transport, path, destinationIndex, waitStart)
+                && hasReachedTerminalTravelLanding(transport, path, destinationIndex, player);
     }
 
     private static TileObject findTerminalTravelObject(Transport transport) {
@@ -1913,6 +1979,92 @@ final class Rs2WalkerTransports {
         return reachedDestination;
     }
 
+    static boolean isFeroxCastleWarsPortalTransport(Transport transport) {
+        return transport != null
+                && transport.getType() == TransportType.TELEPORTATION_PORTAL
+                && transport.getObjectId() == ObjectID.CASTLEWARS_F2P_PORTAL;
+    }
+
+    static boolean hasLandedFromFeroxCastleWarsPortal(Transport transport, WorldPoint playerLocation) {
+        WorldPoint destination = transport == null ? null : transport.getDestination();
+        return isFeroxCastleWarsPortalTransport(transport)
+                && playerLocation != null
+                && destination != null
+                && playerLocation.getPlane() == destination.getPlane()
+                && playerLocation.distanceTo2D(destination) < OFFSET;
+    }
+
+    private static boolean handleFeroxCastleWarsPortal(Transport transport) {
+        AtomicBoolean confirmed = new AtomicBoolean(false);
+        boolean landed = sleepUntil(() -> hasLandedFromFeroxCastleWarsPortal(transport, Rs2Player.getWorldLocation()),
+                () -> {
+                    if (Rs2Dialogue.hasSelectAnOption()) {
+                        if (!Rs2Dialogue.isOptionSelectionPending() && Rs2Dialogue.clickOption("Yes")) {
+                            confirmed.set(true);
+                        }
+                    } else if (Rs2Dialogue.hasContinue()) {
+                        Rs2Dialogue.clickContinue();
+                    }
+                },
+                FEROX_CASTLE_WARS_PORTAL_WAIT_MS,
+                Rs2Random.between(600, 800));
+        if (!landed) {
+            WebWalkLog.spWarn(
+                    "Ferox Castle Wars portal teleport unresolved confirmed={} dest={} at={}",
+                    confirmed.get(),
+                    compactWorldPoint(transport.getDestination()),
+                    compactWorldPoint(Rs2Player.getWorldLocation()));
+        }
+        return landed;
+    }
+
+    private static final String FEROX_ENCLAVE_BARRIER_WARNING_TEXT = "when returning to the enclave";
+    static final String FEROX_ENCLAVE_BARRIER_DONT_ASK_OPTION = "don't ask";
+    private static final String FEROX_ENCLAVE_BARRIER_YES_OPTION = "Yes";
+    private static final int FEROX_ENCLAVE_BARRIER_WAIT_MS = 12_000;
+
+    static boolean isFeroxEnclaveBarrierTransport(Transport transport) {
+        return transport != null
+                && (transport.getObjectId() == ObjectID.WILDY_HUB_ENTRY_BARRIER
+                || transport.getObjectId() == ObjectID.WILDY_HUB_ENTRY_BARRIER_M);
+    }
+
+    static boolean isFeroxEnclaveBarrierWarning(String dialogueText) {
+        return dialogueText != null
+                && dialogueText.toLowerCase(Locale.ROOT).contains(FEROX_ENCLAVE_BARRIER_WARNING_TEXT);
+    }
+
+    private static boolean handleFeroxEnclaveBarrier(Transport transport) {
+        WorldPoint destination = transport.getDestination();
+        AtomicBoolean answered = new AtomicBoolean(false);
+        boolean crossed = sleepUntil(() -> isPlayerWithinChebyshevInclusive(destination, 0),
+                () -> {
+                    if (Rs2Dialogue.hasSelectAnOption()) {
+                        if (Rs2Dialogue.isOptionSelectionPending()) {
+                            return;
+                        }
+                        if (Rs2Dialogue.keyPressForDialogueOption(FEROX_ENCLAVE_BARRIER_DONT_ASK_OPTION)) {
+                            answered.set(true);
+                            Microbot.log("Turned off the Ferox Enclave leave warning for this account (chose 'don't ask again' in the game dialogue).");
+                        } else if (Rs2Dialogue.clickOption(FEROX_ENCLAVE_BARRIER_YES_OPTION)) {
+                            answered.set(true);
+                        }
+                    } else if (isFeroxEnclaveBarrierWarning(Rs2Dialogue.getDialogueText())) {
+                        Rs2Dialogue.clickContinue();
+                    }
+                },
+                FEROX_ENCLAVE_BARRIER_WAIT_MS,
+                Rs2Random.between(600, 800));
+        if (!crossed) {
+            WebWalkLog.spWarn(
+                    "Ferox Enclave barrier crossing unresolved answered={} dest={} at={}",
+                    answered.get(),
+                    compactWorldPoint(destination),
+                    compactWorldPoint(Rs2Player.getWorldLocation()));
+        }
+        return crossed;
+    }
+
     private static boolean handleObjectExceptions(Transport transport, TileObject tileObject) {
         for (Map.Entry<Integer, Integer> entry : OPEN_TO_CLOSED_MAPPINGS.entrySet()) {
             final int closedTrapdoorId = entry.getKey();
@@ -1960,18 +2112,6 @@ final class Rs2WalkerTransports {
                 sleepUntil(() -> !Rs2Player.isMoving() && !Rs2Player.isAnimating());
             }
             return true;
-        }
-        // Handle Ferox Encalve Barrier
-        if (tileObject.getId() == ObjectID.WILDY_HUB_ENTRY_BARRIER || tileObject.getId() == ObjectID.WILDY_HUB_ENTRY_BARRIER_M) {
-            if (Rs2Dialogue.isInDialogue()) {
-                if (Rs2Dialogue.getDialogueText().toLowerCase().contains("when returning to the enclave")) {
-                    Rs2Dialogue.clickContinue();
-                    Rs2Dialogue.sleepUntilSelectAnOption();
-                    Rs2Dialogue.keyPressForDialogueOption("Yes, and don't ask again.");
-                    Rs2Dialogue.sleepUntilNotInDialogue();
-                    return true;
-                }
-            }
         }
         // Handle Cobwebs blocking path
         if (tileObject.getId() == ObjectID.BIGWEB_SLASHABLE && !Rs2Equipment.isWearing(ItemID.ARANEA_BOOTS)) {
@@ -2091,23 +2231,6 @@ final class Rs2WalkerTransports {
         return false;
     }
 
-    private static boolean handleWildernessObelisk(Transport transport) {
-        GameObject obelisk = Rs2WalkerSceneObjects.first(GameObject.class, obj -> obj.getId() == transport.getObjectId(), transport.getOrigin(), Constants.SCENE_SIZE / 2);
-
-        if (obelisk != null) {
-            Rs2WalkerSceneObjects.interact(obelisk, transport.getAction());
-            sleepUntil(() -> Rs2WalkerSceneObjects.first(GameObject.class, obj -> obj.getId() == transport.getObjectId(), transport.getOrigin(), Constants.SCENE_SIZE / 2) != null);
-            walkFastCanvasWithAutoRun(transport.getOrigin());
-            return sleepUntilTrue(() -> {
-                WorldPoint pl = Rs2Player.getWorldLocation();
-                WorldPoint td = transport.getDestination();
-                return pl != null && td != null && pl.getPlane() == td.getPlane()
-                        && pl.distanceTo2D(td) < OFFSET;
-            }, 100, 10000);
-        }
-        return false;
-    }
-
     private static boolean handleTeleportSpell(Transport transport) {
         if (Rs2Pvp.isInWilderness() && !isTeleportAllowedAtWildernessLevel(
                 Rs2Pvp.getWildernessLevelFrom(Rs2Player.getWorldLocation()), transport.getMaxWildernessLevel())) return false;
@@ -2212,9 +2335,53 @@ final class Rs2WalkerTransports {
                 && sleepUntil(() -> Rs2Equipment.isWearing(itemId), 3000);
     }
 
-    private static boolean isLumbridgeHomeTeleport(Transport transport) {
-        return transport.getDisplayInfo() != null
-                && transport.getDisplayInfo().toLowerCase().startsWith("lumbridge home teleport");
+    static boolean isHomeTeleport(Transport transport) {
+        return transport != null
+                && TransportExecutionRegistry.homeTeleportFor(transport.getDisplayInfo()).isPresent();
+    }
+
+    static final int HOME_TELEPORT_CAST_START_TIMEOUT_MS = 3000;
+    static final int HOME_TELEPORT_LANDING_TIMEOUT_MS = 35000;
+
+    enum HomeTeleportOutcome {
+        LANDED,
+        CAST_NOT_STARTED,
+        LANDING_TIMED_OUT,
+        WAIT_ABORTED
+    }
+
+    static boolean animationStartedAfter(Instant beforeCast, Instant lastAnimation) {
+        return lastAnimation != null && (beforeCast == null || lastAnimation.isAfter(beforeCast));
+    }
+
+    static HomeTeleportOutcome awaitHomeTeleportLanding(BooleanSupplier castStarted, BooleanSupplier landed,
+                                                        BooleanSupplier waitAborted,
+                                                        int castStartTimeoutMs, int landingTimeoutMs) {
+        if (!sleepUntilTrue(() -> castStarted.getAsBoolean() || landed.getAsBoolean(),
+                TRANSPORT_LANDING_WAIT_POLL_MS, castStartTimeoutMs)) {
+            return waitAborted.getAsBoolean() ? HomeTeleportOutcome.WAIT_ABORTED : HomeTeleportOutcome.CAST_NOT_STARTED;
+        }
+        if (sleepUntilTrue(landed, 600, landingTimeoutMs)) {
+            return HomeTeleportOutcome.LANDED;
+        }
+        return waitAborted.getAsBoolean() ? HomeTeleportOutcome.WAIT_ABORTED : HomeTeleportOutcome.LANDING_TIMED_OUT;
+    }
+
+    static boolean settleHomeTeleport(Transport transport, HomeTeleportOutcome outcome) {
+        String spell = transport.getDisplayInfo().trim();
+        if (outcome == HomeTeleportOutcome.CAST_NOT_STARTED) {
+            WebWalkLog.spInfo("home_teleport_refused | {} did not start within {}ms (refused by the game or on cooldown); "
+                            + "not casting it again on this walk, taking another route",
+                    spell, HOME_TELEPORT_CAST_START_TIMEOUT_MS);
+            Microbot.status = spell + " refused, taking another route";
+            if (Rs2PathApi.blockTeleportForWalk(spell, "cast refused")) {
+                recalculatePath();
+            }
+        } else if (outcome == HomeTeleportOutcome.LANDING_TIMED_OUT) {
+            WebWalkLog.spInfo("home_teleport_timeout | {} did not land within {}ms",
+                    spell, HOME_TELEPORT_LANDING_TIMEOUT_MS);
+        }
+        return outcome == HomeTeleportOutcome.LANDED;
     }
 
     private static boolean handleTeleportItem(Transport transport) {
@@ -2330,13 +2497,23 @@ final class Rs2WalkerTransports {
         if (rs2Item == null) return false;
         if (transport.getDisplayInfo().contains(":")) {
             String destination = teleportItemLeafAction(transport.getDisplayInfo());
+            boolean hasDestinationSubAction = rs2Item.getIndexOfSubAction(destination) != null;
+            String categoryAction = wornTeleportCategoryAction(transport.getDisplayInfo(),
+                    rs2Item.getEquipmentActions(), hasDestinationSubAction, destination);
 
             if (transport.getDisplayInfo().toLowerCase().contains("slayer ring")) {
                 if (!Rs2Equipment.invokeMenu(rs2Item, "teleport")) return false;
                 Rs2Dialogue.sleepUntilSelectAnOption();
                 Rs2Dialogue.clickOption(destination);
+            } else if (usesGenericWornTeleport(transport.getDisplayInfo(), rs2Item.getEquipmentActions(),
+                    hasDestinationSubAction, destination)) {
+                if (!Rs2Equipment.invokeMenu(rs2Item, WORN_GENERIC_TELEPORT_ACTION)) return false;
+                if (!Rs2Dialogue.sleepUntilSelectAnOption() || !Rs2Dialogue.clickOption(destination)) return false;
+            } else if (categoryAction != null) {
+                if (!Rs2Equipment.invokeMenu(rs2Item, categoryAction)) return false;
+                if (!Rs2Dialogue.sleepUntilSelectAnOption() || !Rs2Dialogue.clickOption(destination)) return false;
             } else {
-                if (!Rs2Equipment.invokeMenu(rs2Item, destination)) return false;
+                if (!Rs2Equipment.invokeMenu(rs2Item, wornTeleportAction(destination, rs2Item.getEquipmentActions()))) return false;
                 if (transport.getDisplayInfo().toLowerCase().contains("burning amulet")) {
                     Rs2Dialogue.sleepUntilInDialogue();
                     Rs2Dialogue.clickOption("Okay, teleport to level");
@@ -2346,6 +2523,73 @@ final class Rs2WalkerTransports {
             return true;
         }
         return false;
+    }
+
+    private static final String WORN_GENERIC_TELEPORT_ACTION = "teleport";
+
+    private static final Map<String, String> WORN_TELEPORT_ACTION_ALIASES = Map.of(
+            "ecto teleport", "ectofuntus",
+            "burgh teleport", "burgh de rott");
+
+    static String wornTeleportAction(String destination, List<String> equipmentActions) {
+        String alias = destination == null ? null : WORN_TELEPORT_ACTION_ALIASES.get(destination);
+        if (alias == null || equipmentActions == null) {
+            return destination;
+        }
+        for (String equipmentAction : equipmentActions) {
+            if (equipmentAction != null && equipmentAction.toLowerCase(Locale.ROOT).contains(destination)) {
+                return destination;
+            }
+        }
+        return alias;
+    }
+
+    static boolean usesGenericWornTeleport(String displayInfo, List<String> equipmentActions,
+                                           boolean hasDestinationSubAction, String destination) {
+        if (hasDestinationSubAction || equipmentActions == null || destination == null
+                || !isDialogueBasedTeleportItem(displayInfo)) {
+            return false;
+        }
+        boolean hasGenericAction = false;
+        for (String equipmentAction : equipmentActions) {
+            if (equipmentAction == null) continue;
+            String lowerAction = equipmentAction.toLowerCase(Locale.ROOT);
+            if (lowerAction.contains(destination)) {
+                return false;
+            }
+            if (lowerAction.contains(WORN_GENERIC_TELEPORT_ACTION)) {
+                hasGenericAction = true;
+            }
+        }
+        return hasGenericAction;
+    }
+
+    static String wornTeleportCategoryAction(String displayInfo, List<String> equipmentActions,
+                                             boolean hasDestinationSubAction, String destination) {
+        if (displayInfo == null || hasDestinationSubAction || equipmentActions == null
+                || destination == null || destination.isEmpty()) {
+            return null;
+        }
+        String[] segments = displayInfo.split(":");
+        if (segments.length < 3) {
+            return null;
+        }
+        String category = segments[segments.length - 2].trim().toLowerCase(Locale.ROOT);
+        if (category.isEmpty()) {
+            return null;
+        }
+        boolean hasCategoryAction = false;
+        for (String equipmentAction : equipmentActions) {
+            if (equipmentAction == null) continue;
+            String lowerAction = equipmentAction.toLowerCase(Locale.ROOT);
+            if (lowerAction.contains(destination)) {
+                return null;
+            }
+            if (lowerAction.contains(category)) {
+                hasCategoryAction = true;
+            }
+        }
+        return hasCategoryAction ? category : null;
     }
 
     /**
@@ -2384,7 +2628,8 @@ final class Rs2WalkerTransports {
                 || lowerDisplayInfo.contains("combat bracelet")
                 || lowerDisplayInfo.contains("digsite pendant")
                 || lowerDisplayInfo.contains("necklace of passage")
-                || lowerDisplayInfo.contains("giantsoul amulet");
+                || lowerDisplayInfo.contains("giantsoul amulet")
+                || lowerDisplayInfo.contains("hunter cape");
     }
 
     /**
@@ -3085,6 +3330,10 @@ final class Rs2WalkerTransports {
         return sleepUntilTrue(() -> Rs2Player.getPoseAnimation() != flyingPoseAnimation, 600,60000);
     }
 
+    private static final int CHARTER_CONFIRM_PROMPT_WAIT_MS = 5000;
+    private static final int CHARTER_CONFIRM_ANSWER_WAIT_MS = 6000;
+    private static final int CHARTER_CONFIRM_ANSWER_POLL_MS = 600;
+
     private static boolean handleCharterShip(Transport transport) {
         String npcName = transport.getName();
 
@@ -3098,11 +3347,11 @@ final class Rs2WalkerTransports {
             }
 
             Widget destinationWidget = findCharterDestinationWidget(transport.getDisplayInfo());
+            WorldPoint departure = Rs2Player.getWorldLocation();
             if (!invokeCharterDestinationWidget(destinationWidget, transport.getDisplayInfo())) {
                 return false;
             }
-            confirmCharterTravelIfPrompted();
-            return true;
+            return confirmCharterTravelIfPrompted(transport.getDisplayInfo(), departure);
         }
         return false;
     }
@@ -3234,10 +3483,89 @@ final class Rs2WalkerTransports {
                 .orElse(null);
     }
 
-    private static void confirmCharterTravelIfPrompted() {
-        if (sleepUntil(Rs2Dialogue::hasSelectAnOption, 2000)) {
-            Rs2Dialogue.clickOption("Yes", true);
+    private static boolean confirmCharterTravelIfPrompted(String destinationName, WorldPoint departure) {
+        sleepUntil(() -> Rs2Dialogue.hasSelectAnOption() || Rs2Dialogue.hasContinue()
+                || !Objects.equals(departure, Rs2Player.getWorldLocation()), CHARTER_CONFIRM_PROMPT_WAIT_MS);
+        if (!Rs2Dialogue.hasSelectAnOption()) {
+            return true;
         }
+        AtomicBoolean fallbackLogged = new AtomicBoolean();
+        if (sleepUntilTrue(() -> answerCharterConfirmPrompt(fallbackLogged),
+                CHARTER_CONFIRM_ANSWER_POLL_MS, CHARTER_CONFIRM_ANSWER_WAIT_MS)) {
+            return true;
+        }
+        List<String> optionTexts = charterPromptOptionTexts();
+        if (optionTexts.isEmpty() && !Rs2Dialogue.hasSelectAnOption()) {
+            return true;
+        }
+        WebWalkLog.spWarn("Charter ship to {}: could not confirm the fare prompt (options: {}). "
+                        + "Confirm it manually, or check you have enough coins for the fare.",
+                destinationName, charterOptionSummary(optionTexts));
+        return false;
+    }
+
+    private static List<String> charterPromptOptionTexts() {
+        return Rs2Dialogue.getDialogueOptions().stream()
+                .map(Widget::getText)
+                .collect(Collectors.toList());
+    }
+
+    private static boolean answerCharterConfirmPrompt(AtomicBoolean fallbackLogged) {
+        if (!Rs2Dialogue.hasSelectAnOption()) {
+            return true;
+        }
+        if (Rs2Dialogue.isOptionSelectionPending()) {
+            return false;
+        }
+        List<String> optionTexts = charterPromptOptionTexts();
+        int optionIndex = charterConfirmOptionIndex(optionTexts);
+        if (optionIndex > 0) {
+            String chosen = optionTexts.get(optionIndex - 1);
+            if (!isCharterAffirmativeOption(chosen) && fallbackLogged.compareAndSet(false, true)) {
+                WebWalkLog.spInfo("Charter ship: no Yes/Okay option found, choosing \"{}\"",
+                        charterOptionSummary(Collections.singletonList(chosen)));
+            }
+            Rs2Dialogue.keyPressForDialogueOption(optionIndex);
+        }
+        return false;
+    }
+
+    static boolean isCharterAffirmativeOption(String optionText) {
+        String option = normalizeCharterWidgetText(optionText);
+        return option.startsWith("yes") || option.startsWith("ok");
+    }
+
+    static String charterOptionSummary(List<String> optionTexts) {
+        if (optionTexts == null) {
+            return "none";
+        }
+        String summary = optionTexts.stream()
+                .filter(Objects::nonNull)
+                .map(text -> Rs2UiHelper.stripTagsToSpace(text).trim().replaceAll("\\s+", " "))
+                .filter(text -> !text.isEmpty())
+                .collect(Collectors.joining(" / "));
+        return summary.isEmpty() ? "none" : summary;
+    }
+
+    static int charterConfirmOptionIndex(List<String> optionTexts) {
+        if (optionTexts == null) {
+            return -1;
+        }
+        int fallbackIndex = -1;
+        for (int i = 0; i < optionTexts.size(); i++) {
+            String option = normalizeCharterWidgetText(optionTexts.get(i));
+            if (option.isEmpty()) {
+                continue;
+            }
+            if (isCharterAffirmativeOption(option)) {
+                return i + 1;
+            }
+            if (fallbackIndex < 0 && !option.startsWith("no") && !option.startsWith("cancel")
+                    && !option.startsWith("choose")) {
+                fallbackIndex = i + 1;
+            }
+        }
+        return fallbackIndex;
     }
 
     private static boolean isMinecartMenuVisible() {

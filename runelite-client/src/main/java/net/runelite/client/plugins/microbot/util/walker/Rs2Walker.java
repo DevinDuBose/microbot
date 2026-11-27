@@ -19,6 +19,7 @@ import net.runelite.client.plugins.devtools.MovementFlag;
 import net.runelite.client.plugins.microbot.Microbot;
 import net.runelite.client.plugins.microbot.globval.enums.InterfaceTab;
 import net.runelite.client.plugins.microbot.shortestpath.*;
+import net.runelite.client.plugins.microbot.shortestpath.pathfinder.UnreachableRouteExplainer;
 import net.runelite.client.plugins.microbot.util.bank.Rs2Bank;
 import net.runelite.client.plugins.microbot.util.bank.enums.BankLocation;
 import net.runelite.client.plugins.microbot.util.camera.Rs2Camera;
@@ -355,6 +356,7 @@ public class Rs2Walker {
     static final int POST_HANDLE_OBJECT_FAILED_SETTLE_MS = 800;
     static final int AL_KHARID_TOLL_INTERACTION_START_WAIT_MS = 2_500;
     static final int GUIDOR_GATE_SEARCH_WAIT_MS = 12_000;
+    static final int FEROX_CASTLE_WARS_PORTAL_WAIT_MS = 12_000;
 
     /** Teleport “already near destination” skip in path loop — same semantics as prior {@code distanceTo2D &lt; 3}. */
     static final int TELEPORT_NEAR_SKIP_CHEBYSHEV = 3;
@@ -448,6 +450,11 @@ public class Rs2Walker {
         routeState.walledDoorEdgeFrom = null;
         routeState.walledDoorEdgeTo = null;
         routeState.walledDoorEdgeAtMs = 0L;
+        routeState.adjacentRefusalFrom = null;
+        routeState.adjacentRefusalTo = null;
+        routeState.adjacentRefusalAtMs = 0L;
+        routeState.adjacentRefusalSinceMs = 0L;
+        routeState.adjacentRefusalDoorAttempted = false;
         routeState.requestedGoal = null;
         routeState.sealedRimRetargets = 0;
         resetRouteProgress();
@@ -690,6 +697,27 @@ public class Rs2Walker {
             return Math.min(cfg, 2);
         }
         return cfg;
+    }
+
+    static final int RANDOMIZED_FINISH_MAX_RADIUS = 3;
+
+    static Set<WorldPoint> randomizedFinishZone(WorldPoint goal, WorldPoint pathLastWalkable, int configuredChebyshev) {
+        if (config == null || !config.randomizeFinalTile() || goal == null || pathLastWalkable == null
+                || goal.getPlane() != pathLastWalkable.getPlane()
+                || pathLastWalkable.distanceTo2D(goal) > TIGHT_PATH_GOAL_GAP
+                || !Rs2Tile.isTileReachable(goal)) {
+            return Collections.emptySet();
+        }
+        int radius = Math.min(RANDOMIZED_FINISH_MAX_RADIUS, Math.max(0, configuredChebyshev));
+        return Rs2Tile.getReachableTilesFromTile(goal, radius).keySet();
+    }
+
+    static WorldPoint pickFinishTile(Set<WorldPoint> finishZone, WorldPoint fallback) {
+        if (finishZone.isEmpty()) {
+            return fallback;
+        }
+        WorldPoint[] tiles = finishZone.toArray(new WorldPoint[0]);
+        return tiles[Rs2Random.between(0, tiles.length)];
     }
 
 
@@ -1327,6 +1355,7 @@ public class Rs2Walker {
     private static WalkerState walkWithStateInternal(WorldPoint target, int distance) {
         Objects.requireNonNull(target, "walk target");
         currentWalkDistance = Math.max(0, distance);
+        lastUnreachableReason = null;
         if (isClientThread()) {
             log.warn("Please do not call the walker from the main thread");
             return WalkerState.EXIT;
@@ -1438,6 +1467,7 @@ public class Rs2Walker {
      * {@link #setTarget(WorldPoint, String) setTarget(null, reason)} when you stop (e.g. once you interact).
      */
     public static WalkerState walkStep(WorldPoint target, int distance) {
+        lastUnreachableReason = null;
         if (config == null) {
             return WalkerState.EXIT;
         }
@@ -1627,6 +1657,8 @@ public class Rs2Walker {
         Telemetry.recordUnreachable("route-stagnation-exhausted", Rs2Player.getWorldLocation(),
                 target, endpoint, path == null ? 0 : path.size(), distance,
                 Rs2PathApi.getActiveRouteStatus().getMetrics().orElse(null));
+        recordUnreachableReason(target, "the walker got stuck on the way and stopped."
+                + " Walk past the obstacle and try again.");
         setTarget(null, "rs2walker:processWalk:route-stagnation-exhausted");
         return WalkerState.UNREACHABLE;
     }
@@ -1753,6 +1785,43 @@ public class Rs2Walker {
         return false;
     }
 
+    private static volatile String lastUnreachableReason;
+
+    public static String getLastUnreachableReason() {
+        return lastUnreachableReason;
+    }
+
+    private static final long UNREACHABLE_EXPLANATION_REUSE_MS = 60_000L;
+    private static WorldPoint explainedTarget;
+    private static WorldPoint explainedFrom;
+    private static String explainedReason;
+    private static long explainedAt;
+
+    private static void explainUnreachable(WorldPoint target, WorldPoint player, WorldPoint closest) {
+        synchronized (Rs2Walker.class) {
+            if (explainedReason != null && Objects.equals(target, explainedTarget) && Objects.equals(player, explainedFrom)
+                    && System.currentTimeMillis() - explainedAt < UNREACHABLE_EXPLANATION_REUSE_MS) {
+                lastUnreachableReason = explainedReason;
+                return;
+            }
+        }
+        String reason = UnreachableRouteExplainer.explain(Rs2PathApi.getPathfinderConfig(), player, target, closest);
+        synchronized (Rs2Walker.class) {
+            explainedTarget = target;
+            explainedFrom = player;
+            explainedReason = reason;
+            explainedAt = System.currentTimeMillis();
+        }
+        lastUnreachableReason = reason;
+        log.warn("[Walker] {}", reason);
+    }
+
+    private static void recordUnreachableReason(WorldPoint target, String detail) {
+        String reason = "Can't reach " + target.getX() + ", " + target.getY() + ": " + detail;
+        lastUnreachableReason = reason;
+        log.warn("[Walker] {}", reason);
+    }
+
     private static WalkerState processWalk(WorldPoint target, int distance) {
         // Stage entry and solve the Draynor basement lever puzzle before pathfinding to a basement
         // room. This avoids accepting a closer partial route into an unrelated underground map.
@@ -1768,6 +1837,7 @@ public class Rs2Walker {
             if (!DraynorBasementSolver.isBasementTarget(Rs2Player.getWorldLocation())) {
                 WebWalkLog.spWarn("basement_entry_failed | target={} at={} - refusing disconnected partial route",
                         target, Rs2Player.getWorldLocation());
+                recordUnreachableReason(target, "the walker could not get into the Draynor Manor basement.");
                 setTarget(null, "rs2walker:processWalk:basement-entry-failed");
                 return WalkerState.UNREACHABLE;
             }
@@ -1781,7 +1851,8 @@ public class Rs2Walker {
         if (walkCancelledDiag(target, "processWalk:at-path-endpoint", processWalkTail)) {
             return WalkerState.EXIT;
         }
-        boolean arrived = playerLoc.distanceTo(target) <= tightFinishThreshold(target, endpoint, distance);
+        boolean arrived = playerLoc.distanceTo(target) <= tightFinishThreshold(target, endpoint, distance)
+                || randomizedFinishZone(target, endpoint, distance).contains(playerLoc);
         if (!arrived) {
             traceProcessWalkExit("path-endpoint-short-of-target", target, processWalkTail);
         }
@@ -1803,6 +1874,8 @@ public class Rs2Walker {
                     nearestWalkable != null ? nearestWalkable : "none within 48");
             Telemetry.recordUnreachable("target-not-walkable", Rs2Player.getWorldLocation(),
                     target, nearestWalkable, 0, distance, null);
+            lastUnreachableReason = "Can't reach " + target.getX() + ", " + target.getY()
+                    + ": there is no tile you can stand on at or next to it.";
             setTarget(null, "rs2walker:processWalk:target-not-walkable");
             return WalkerState.UNREACHABLE;
         }
@@ -1925,16 +1998,20 @@ public class Rs2Walker {
 
             boolean partialPath = false;
             if (dst == null || dst.distanceTo(target) > distance) {
-                final WorldPoint sealedRim = consumeSealedRimRetarget(target, dst);
+                final WorldPoint sealedRim = consumeSealedRimRetarget(target, dst, walkLoop.playerLoc, distance);
                 if (sealedRim != null) { return processWalk(sealedRim, distance, partialRetries); }
-                if (path != null && path.size() > 1) {
+                boolean searchExhausted = routeStatus.getTerminationReason().orElse(null)
+                        == Rs2RouteTermination.SEARCH_EXHAUSTED;
+                if (path != null && path.size() > 1 && !searchExhausted) {
                     WebWalkLog.partialSegment(dst, dst.distanceTo(target), target, path.size());
                     partialPath = true;
                 } else {
-                    Telemetry.recordUnreachable("no-walkable-path", walkLoop.playerLoc,
+                    String cause = searchExhausted ? "search-exhausted" : "no-walkable-path";
+                    Telemetry.recordUnreachable(cause, walkLoop.playerLoc,
                             target, dst, path == null ? 0 : path.size(), distance,
                             routeStatus.getMetrics().orElse(null));
-                    setTarget(null, "rs2walker:processWalk:no-walkable-path");
+                    explainUnreachable(target, walkLoop.playerLoc, dst);
+                    setTarget(null, "rs2walker:processWalk:" + cause);
                     return WalkerState.UNREACHABLE;
                 }
             }
@@ -3179,6 +3256,7 @@ public class Rs2Walker {
             // Only do the final-tile canvas click if we iterated the whole path cleanly.
             // Exiting because the player left the path may still mean movement is active.
             // so don't clobber that destination.
+            Set<WorldPoint> finishZone = Collections.emptySet();
             if (!doorOrTransportResult && exit == WalkExit.END_OF_PATH) {
                 if (walkCancelledDiag(target, "processWalk:before-final-canvas", processWalkTail)) {
                     return WalkerState.EXIT;
@@ -3187,10 +3265,15 @@ public class Rs2Walker {
                     WorldPoint pathLast = path.get(path.size() - 1);
                     int finishTh = tightFinishThreshold(target, pathLast, distance);
                     WorldPoint finalTile = pathLast;
+                    finishZone = randomizedFinishZone(target, pathLast, distance);
+                    WorldPoint finalPlayerLoc = Rs2Player.getWorldLocation();
+                    boolean alreadyInFinishZone = finishZone.contains(finalPlayerLoc);
                     boolean pinGoal = target != null && pathLast.getPlane() == target.getPlane()
                             && pathLast.distanceTo2D(target) <= TIGHT_PATH_GOAL_GAP
                             && Rs2Tile.isTileReachable(target);
-                    if (pinGoal) {
+                    if (!finishZone.isEmpty()) {
+                        finalTile = pickFinishTile(finishZone, target);
+                    } else if (pinGoal) {
                         finalTile = target;
                     } else if (config.randomizeFinalTile()) {
                         var moveableTiles = Rs2Tile.getReachableTilesFromTile(pathLast, Math.min(3, distance)).keySet().toArray(new WorldPoint[0]);
@@ -3199,8 +3282,7 @@ public class Rs2Walker {
                         }
                     }
 
-                    WorldPoint finalPlayerLoc = Rs2Player.getWorldLocation();
-                    if (finalPlayerLoc != null && Rs2Tile.isTileReachable(finalTile) && finalPlayerLoc.distanceTo(finalTile) >= finishTh) {
+                    if (!alreadyInFinishZone && finalPlayerLoc != null && Rs2Tile.isTileReachable(finalTile) && finalPlayerLoc.distanceTo(finalTile) >= finishTh) {
                         final WorldPoint canvasClickWp = finalTile;
                         boolean finalClick;
                         if (rawPath != null && !rawPath.isEmpty()) {
@@ -3231,7 +3313,7 @@ public class Rs2Walker {
             WorldPoint finishPlayerLoc = Rs2Player.getWorldLocation();
             if (finishPlayerLoc == null) { return WalkerState.MOVING; }
             int finalDist = finishPlayerLoc.distanceTo(target);
-            if (finalDist <= finishThreshold) {
+            if (finalDist <= finishThreshold || finishZone.contains(finishPlayerLoc)) {
                 setTarget(null, "rs2walker:processWalk:arrived-within-distance");
                 return WalkerState.ARRIVED;
             } else if (partialPath) {
@@ -3271,6 +3353,8 @@ public class Rs2Walker {
                 Telemetry.recordUnreachable("partial-retries-exhausted", Rs2Player.getWorldLocation(),
                         target, unreachableEndpoint, path.size(), distance,
                         Rs2PathApi.getActiveRouteStatus().getMetrics().orElse(null));
+                recordUnreachableReason(target, "the walker could only find part of the route and stopped."
+                        + " Try again from closer, or raise Calculation cutoff in the Web Walker settings.");
                 setTarget(null, "rs2walker:processWalk:partial-retries-exhausted");
                 return WalkerState.UNREACHABLE;
             } else {
@@ -6182,6 +6266,13 @@ public class Rs2Walker {
         WalledDoorClaimPolicy.Decision decision = WalledDoorClaimPolicy.decide(
                 from, to, claimedAtMs, now, playerLoc, Rs2Player.isMoving(),
                 from != null && Rs2Tile.isTileReachable(from), maxAgeMs);
+        if (WalledDoorClaimPolicy.dispatchesAdjacentDoorHandler(decision)
+                && WalledDoorClaimPolicy.isAdjacentClaimEdge(routeState.adjacentRefusalFrom,
+                routeState.adjacentRefusalTo, from, to)
+                && handleDoorAdjacentToClaimedEdge(from, to, playerLoc, routePath)
+                == WalledDoorClaimPolicy.AdjacentDoorOutcome.ATTEMPTED) {
+            return WalkExit.DOOR_HANDLED_LOCAL_REACHABILITY_RAW_SCAN;
+        }
         switch (decision) {
             case CROSSED:
                 if (attempted != null) {
@@ -6240,7 +6331,7 @@ public class Rs2Walker {
         }
     }
 
-    private static void clearWalledDoorClaim() {
+    static void clearWalledDoorClaim() {
         routeState.walledDoorEdgeFrom = null;
         routeState.walledDoorEdgeTo = null;
         routeState.walledDoorEdgeAtMs = 0L;
@@ -6256,12 +6347,17 @@ public class Rs2Walker {
     private static final int MAX_SEALED_RIM_RETARGETS = 1;
 
     /** Retargets a proven-sealed requested goal to one normalized, reachable approach rim. */
-    private static WorldPoint consumeSealedRimRetarget(WorldPoint target, WorldPoint dst) {
+    private static WorldPoint consumeSealedRimRetarget(WorldPoint target, WorldPoint dst, WorldPoint playerLoc, int distance) {
         var pf = Rs2PathApi.getPathfinder();
         if (pf == null) {
             return null;
         }
         WorldPoint rim = pf.getReachedSealedSubstitute();
+        if (isStationarySealedRim(rim, playerLoc, target, distance)) {
+            WebWalkLog.spInfo("sealed_target_retarget_skipped | goal={} rim={} — rim is the player tile, goal beyond finish distance",
+                    target, rim);
+            return null;
+        }
         if (rim != null && rim.equals(dst) && !rim.equals(target)) {
             WebWalkLog.spInfo("sealed_target_retarget | goal={} rim={} — goal proven sealed, walking to its rim",
                     target, rim);
@@ -6277,6 +6373,7 @@ public class Rs2Walker {
         // route doors, and arrival lands beside the sealed tile the caller actually clicked.
         WorldPoint nearest = pf.getNearestSealedRimSubstitute();
         if (nearest == null || nearest.equals(target)
+                || isStationarySealedRim(nearest, playerLoc, target, distance)
                 || routeState.sealedRimRetargets >= MAX_SEALED_RIM_RETARGETS) {
             return null;
         }
@@ -6287,6 +6384,11 @@ public class Rs2Walker {
         setTarget(nearest);
         recalculatePath();
         return nearest;
+    }
+
+    static boolean isStationarySealedRim(WorldPoint rim, WorldPoint playerLoc, WorldPoint target, int distance) {
+        return rim != null && playerLoc != null && target != null
+                && rim.equals(playerLoc) && playerLoc.distanceTo(target) > Math.max(distance, 1);
     }
 
     public static void setTarget(WorldPoint target) {
@@ -6325,6 +6427,7 @@ public class Rs2Walker {
             clearRecentTransportContext();
             resetRouteProgress();
             logRouteClear(clearReasonWhenNull);
+            Rs2WalkerLifecycleRuntime.cancelPendingRouteRequest();
             Rs2PathApi.cancelAndClearActiveRoute();
 
             WorldMapPointManager wmm = Microbot.getWorldMapPointManager();
@@ -7204,7 +7307,7 @@ public class Rs2Walker {
         }
         Rs2PathApi.setStartPointSet(true);
         if (isClientThread()) {
-            Microbot.getClientThread().runOnSeperateThread(() -> restartPathfinding(start, targets));
+            Rs2WalkerLifecycleRuntime.submitRouteRequest(() -> restartPathfinding(start, targets));
         } else {
             restartPathfinding(start, targets);
         }
@@ -7611,6 +7714,7 @@ public class Rs2Walker {
      * @return true if travel was successful, false otherwise
      */
     public static WalkerState walkWithBankedTransportsAndState(WorldPoint target, int distance, boolean forceBanking) {
+        lastUnreachableReason = null;
         if (target == null) {
             log.warn("Cannot travel to null target location");
             return WalkerState.EXIT;
@@ -7765,6 +7869,7 @@ public class Rs2Walker {
                 && !Rs2WalkerBankingPlanner.hasCarriedConsumablesForRoute(
                         comparison.getDirectTransportEdges())) {
             WebWalkLog.spWarn("bank_walk | direct route cannot fund selected transports goal={}", target);
+            recordUnreachableReason(target, "the route needs coins, runes or items you are not carrying.");
             return WalkerState.UNREACHABLE;
         }
         return walkWithStateInternal(target, distance);

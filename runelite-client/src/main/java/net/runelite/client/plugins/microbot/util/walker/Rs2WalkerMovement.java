@@ -519,10 +519,57 @@ final class Rs2WalkerMovement {
         // beside the gate) and (1903,5242)->(1904,5243) (diagonal sharing the gate's corner) both
         // learned mid-corridor, each costing a replan. Not learning is always recoverable — the
         // refused click just falls back as before; learning wrongly poisons routing for the session.
-        if (sceneDoorAdjacentToEdge(edge[0], edge[1])) {
-            WebWalkLog.spInfo("walled_edge_not_learned | {} -> {} — scene door adjacent to the edge (double-gate wing), the door pipeline owns it",
-                    compactWorldPoint(edge[0]), compactWorldPoint(edge[1]));
-            rememberWalledDoorEdge(edge);
+        WalledDoorClaimPolicy.AdjacentDoor door = classifyDoorAdjacentToEdge(edge[0], edge[1], playerLoc);
+        boolean claimHeld = WalledDoorClaimPolicy.isAdjacentClaimEdge(routeState.adjacentRefusalFrom,
+                routeState.adjacentRefusalTo, edge[0], edge[1]);
+        if (door != WalledDoorClaimPolicy.AdjacentDoor.NONE || claimHeld) {
+            long now = System.currentTimeMillis();
+            List<WorldPoint> edgeKey = List.of(edge[0], edge[1]);
+            boolean struckOut = WalledDoorClaimPolicy.isAdjacentStrikeOutActive(
+                    routeState.struckOutAdjacentDoorEdges.get(edgeKey), now);
+            boolean spent = WalledDoorClaimPolicy.isAdjacentClaimSpent(routeState.adjacentRefusalFrom,
+                    routeState.adjacentRefusalTo, routeState.adjacentRefusalAtMs,
+                    routeState.adjacentRefusalSinceMs, edge[0], edge[1], now);
+            if (WalledDoorClaimPolicy.holdsAdjacentClaim(door, struckOut, spent)) {
+                WebWalkLog.spInfo("walled_edge_not_learned | {} -> {} — scene door adjacent to the edge (double-gate wing), the door pipeline owns it",
+                        compactWorldPoint(edge[0]), compactWorldPoint(edge[1]));
+                rememberAdjacentRefusal(edge, now);
+                rememberWalledDoorEdge(edge);
+                return;
+            }
+            boolean strikesOut = WalledDoorClaimPolicy.strikesOutAdjacentDoor(door, struckOut, spent,
+                    routeState.adjacentRefusalDoorAttempted);
+            if (strikesOut) {
+                routeState.struckOutAdjacentDoorEdges.put(edgeKey, now);
+            } else if (!struckOut) {
+                routeState.struckOutAdjacentDoorEdges.remove(edgeKey);
+            }
+            forgetAdjacentRefusal();
+            clearWalledDoorClaim();
+            DoorAttemptLedger.Attempt latestAttempt = doorAttemptLedger.latestAttempt();
+            if (latestAttempt != null && latestAttempt.isSameDirectedEdge(edge[0], edge[1])) {
+                doorAttemptLedger.clearLatestAttempt();
+            }
+            if (Rs2PathApi.learnBlockedEdge(edge[0], edge[1], "route-click-walled-beside-door")) {
+                doorAttemptLedger.recordWalkScopedBlock(edge[0], edge[1]);
+                if (struckOut) {
+                    WebWalkLog.spInfo("walled_edge_learned | {} -> {} — the door beside this wall failed to open it earlier this session, skipping the wait and routing around it for this walk (the door is tried again within {} min)",
+                            compactWorldPoint(edge[0]), compactWorldPoint(edge[1]),
+                            WalledDoorClaimPolicy.ADJACENT_STRIKE_OUT_MS / 60_000L);
+                } else if (strikesOut && door != WalledDoorClaimPolicy.AdjacentDoor.ACTIONABLE) {
+                    WebWalkLog.spInfo("walled_edge_learned | {} -> {} — the door beside this wall was tried and the step is still blocked, routing around it for this walk and skipping that door here for {} min",
+                            compactWorldPoint(edge[0]), compactWorldPoint(edge[1]),
+                            WalledDoorClaimPolicy.ADJACENT_STRIKE_OUT_MS / 60_000L);
+                } else if (door != WalledDoorClaimPolicy.AdjacentDoor.ACTIONABLE) {
+                    WebWalkLog.spInfo("walled_edge_learned | {} -> {} — the door beside this wall is open, was just tried, or cannot be used, routing around it for this walk",
+                            compactWorldPoint(edge[0]), compactWorldPoint(edge[1]));
+                } else {
+                    WebWalkLog.spInfo("walled_edge_learned | {} -> {} — door beside this wall did not open it within {}s, routing around it for this walk",
+                            compactWorldPoint(edge[0]), compactWorldPoint(edge[1]),
+                            WalledDoorClaimPolicy.FRESH_MS / 1000L);
+                }
+                recalculatePath();
+            }
             return;
         }
         // Via the Rs2PathApi wrapper rather than the config directly: it takes the pathfinder mutex,
@@ -540,6 +587,27 @@ final class Rs2WalkerMovement {
         routeState.walledDoorEdgeFrom = edge[0];
         routeState.walledDoorEdgeTo = edge[1];
         routeState.walledDoorEdgeAtMs = System.currentTimeMillis();
+    }
+
+    private static void rememberAdjacentRefusal(WorldPoint[] edge, long now) {
+        long sinceMs = WalledDoorClaimPolicy.claimSinceMs(routeState.adjacentRefusalFrom,
+                routeState.adjacentRefusalTo, routeState.adjacentRefusalAtMs, routeState.adjacentRefusalSinceMs,
+                edge[0], edge[1], now);
+        if (sinceMs != routeState.adjacentRefusalSinceMs) {
+            routeState.adjacentRefusalDoorAttempted = false;
+        }
+        routeState.adjacentRefusalSinceMs = sinceMs;
+        routeState.adjacentRefusalFrom = edge[0];
+        routeState.adjacentRefusalTo = edge[1];
+        routeState.adjacentRefusalAtMs = now;
+    }
+
+    private static void forgetAdjacentRefusal() {
+        routeState.adjacentRefusalFrom = null;
+        routeState.adjacentRefusalTo = null;
+        routeState.adjacentRefusalAtMs = 0L;
+        routeState.adjacentRefusalSinceMs = 0L;
+        routeState.adjacentRefusalDoorAttempted = false;
     }
 
     /**
@@ -1078,19 +1146,25 @@ final class Rs2WalkerMovement {
             return WalkerState.MOVING;
         }
 
+        Set<WorldPoint> finishZone = randomizedFinishZone(target, end, distance);
+        if (finishZone.contains(playerLoc)) {
+            setTarget(null, "rs2walker:tryDirectShortWalk:already-in-finish-zone");
+            return WalkerState.ARRIVED;
+        }
+        WorldPoint clickTile = pickFinishTile(finishZone, end);
         boolean routeBacked = rawPath != null && !rawPath.isEmpty();
         int rawAnchorIndex = routeBacked ? rawAnchorIndexForPathPosition(rawPath, path, playerLoc) : -1;
         boolean clicked;
         if (routeBacked) {
-            clicked = clickRouteBackedShortWalk(rawPath, end, playerLoc,
+            clicked = clickRouteBackedShortWalk(rawPath, clickTile, playerLoc,
                     directClickMaxDistance - 1, rawAnchorIndex);
         } else {
-            clicked = walkFastCanvasOnScreenOnly(end, true);
+            clicked = walkFastCanvasOnScreenOnly(clickTile, true);
             if (!clicked) {
-                clicked = walkMiniMap(end);
+                clicked = walkMiniMap(clickTile);
             }
             if (!clicked) {
-                clicked = walkMiniMapToward(end, playerLoc, directClickMaxDistance - 1);
+                clicked = walkMiniMapToward(clickTile, playerLoc, directClickMaxDistance - 1);
             }
         }
         if (!clicked) {
@@ -1107,7 +1181,7 @@ final class Rs2WalkerMovement {
         long movementWaitStartedAtMs = System.currentTimeMillis();
         boolean moved = sleepUntil(() -> {
             WorldPoint now = Rs2Player.getWorldLocation();
-            return now != null && (now.distanceTo(target) <= finishTh || !now.equals(before) || Rs2Player.isMoving());
+            return now != null && (now.distanceTo(target) <= finishTh || finishZone.contains(now) || !now.equals(before) || Rs2Player.isMoving());
         }, 800);
         if (firstClick) {
             WebWalkLog.tmark("direct_short_movement_wait",
@@ -1121,10 +1195,10 @@ final class Rs2WalkerMovement {
             WorldPoint retryPlayerLoc = Rs2Player.getWorldLocation();
             if (routeBacked && retryPlayerLoc != null) {
                 int retryRawAnchorIndex = rawPathForwardAnchorIndex(rawPath, retryPlayerLoc, rawAnchorIndex);
-                clicked = clickRouteBackedShortWalk(rawPath, end, retryPlayerLoc,
+                clicked = clickRouteBackedShortWalk(rawPath, clickTile, retryPlayerLoc,
                         directClickMaxDistance - 1, retryRawAnchorIndex);
             } else {
-                clicked = walkFastCanvasWithAutoRun(end);
+                clicked = walkFastCanvasWithAutoRun(clickTile);
             }
             if (!clicked) {
                 return WalkerState.MOVING;
@@ -1132,7 +1206,7 @@ final class Rs2WalkerMovement {
             long retryWaitStartedAtMs = System.currentTimeMillis();
             boolean retryMoved = sleepUntil(() -> {
                 WorldPoint now = Rs2Player.getWorldLocation();
-                return now != null && (now.distanceTo(target) <= finishTh || !now.equals(before) || Rs2Player.isMoving());
+                return now != null && (now.distanceTo(target) <= finishTh || finishZone.contains(now) || !now.equals(before) || Rs2Player.isMoving());
             }, 800);
             if (firstClick) {
                 WebWalkLog.tmark("direct_short_retry_wait",
@@ -1144,7 +1218,7 @@ final class Rs2WalkerMovement {
         }
 
         WorldPoint afterClick = Rs2Player.getWorldLocation();
-        if (afterClick != null && afterClick.distanceTo(target) <= finishTh) {
+        if (afterClick != null && (afterClick.distanceTo(target) <= finishTh || finishZone.contains(afterClick))) {
             setTarget(null, "rs2walker:tryDirectShortWalk:arrived-after-click");
             return WalkerState.ARRIVED;
         }
@@ -1152,7 +1226,7 @@ final class Rs2WalkerMovement {
         long arrivalWaitStartedAtMs = System.currentTimeMillis();
         boolean arrivedOrStopped = sleepUntil(() -> {
             WorldPoint now = Rs2Player.getWorldLocation();
-            return now != null && (now.distanceTo(target) <= finishTh || !Rs2Player.isMoving());
+            return now != null && (now.distanceTo(target) <= finishTh || finishZone.contains(now) || !Rs2Player.isMoving());
         }, 4000);
         if (firstClick) {
             WebWalkLog.tmark("direct_short_arrival_wait",
@@ -1163,7 +1237,7 @@ final class Rs2WalkerMovement {
         }
 
         WorldPoint afterWalk = Rs2Player.getWorldLocation();
-        if (afterWalk != null && afterWalk.distanceTo(target) <= finishTh) {
+        if (afterWalk != null && (afterWalk.distanceTo(target) <= finishTh || finishZone.contains(afterWalk))) {
             setTarget(null, "rs2walker:tryDirectShortWalk:arrived-after-walk");
             return WalkerState.ARRIVED;
         }

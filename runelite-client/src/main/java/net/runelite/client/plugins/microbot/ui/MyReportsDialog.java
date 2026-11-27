@@ -35,7 +35,7 @@ import net.runelite.client.plugins.microbot.diagnostics.BugReportStatus;
 import net.runelite.client.plugins.microbot.diagnostics.BugReportTracker;
 import net.runelite.client.plugins.microbot.diagnostics.TrackedBugReport;
 import net.runelite.client.ui.ColorScheme;
-import net.runelite.client.ui.FontManager;
+import net.runelite.client.ui.PanelFonts;
 import net.runelite.client.util.LinkBrowser;
 
 @Slf4j
@@ -183,10 +183,11 @@ class MyReportsDialog extends JDialog
 			row.add(Box.createVerticalStrut(4));
 			row.add(hint(html("You answered: " + report.getAnswer())));
 		}
-		if (BugReportStatus.WONT_FIX.equals(report.getStatus()) && report.getNote() == null)
+		String askWhy = askWhyHint(report);
+		if (askWhy != null)
 		{
 			row.add(Box.createVerticalStrut(4));
-			row.add(hint("Want to know why? Ask on Discord and mention " + report.getCode() + "."));
+			row.add(hint(askWhy));
 		}
 		if (report.getSummary() != null && !report.getSummary().isEmpty())
 		{
@@ -245,7 +246,7 @@ class MyReportsDialog extends JDialog
 		JButton discord = new JButton("or answer on Discord");
 		discord.setBorderPainted(false);
 		discord.setContentAreaFilled(false);
-		discord.setFont(FontManager.getRunescapeSmallFont());
+		discord.setFont(PanelFonts.small());
 		discord.addActionListener(e -> answerHint.setText(answerOnDiscord(report.getCode())
 			? "Code copied. Paste it with your answer in the Microbot Discord."
 			: "Mention " + report.getCode() + " with your answer."));
@@ -272,13 +273,21 @@ class MyReportsDialog extends JDialog
 		return copied;
 	}
 
-	private static Color statusColor(String status)
+	static String askWhyHint(TrackedBugReport report)
+	{
+		boolean finishedWithoutReason = (BugReportStatus.WONT_FIX.equals(report.getStatus()) || BugReportStatus.CLOSED.equals(report.getStatus()))
+			&& report.getNote() == null;
+		return finishedWithoutReason ? "Want to know why? Ask on Discord and mention " + report.getCode() + "." : null;
+	}
+
+	static Color statusColor(String status)
 	{
 		switch (status)
 		{
 			case BugReportStatus.FIXED:
 				return ColorScheme.PROGRESS_COMPLETE_COLOR;
 			case BugReportStatus.WONT_FIX:
+			case BugReportStatus.CLOSED:
 				return ColorScheme.LIGHT_GRAY_COLOR;
 			case BugReportStatus.INVESTIGATING:
 				return ColorScheme.PROGRESS_INPROGRESS_COLOR;
@@ -295,7 +304,7 @@ class MyReportsDialog extends JDialog
 	private static JLabel hint(String text)
 	{
 		JLabel label = new JLabel(text);
-		label.setFont(FontManager.getRunescapeSmallFont());
+		label.setFont(PanelFonts.small());
 		label.setForeground(ColorScheme.LIGHT_GRAY_COLOR);
 		return label;
 	}

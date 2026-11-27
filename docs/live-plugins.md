@@ -18,11 +18,14 @@ Open **Local Plugins** from Microbot's plugin panel:
 - **Change folder** switches to a different plugin folder. Every plugin in the
   current folder is turned off and unloaded, including plugins you installed from
   the Plugin Hub. Their files stay where they are. New Plugin Hub installs go to
-  the new folder, and the Hub's **Open Folder** button opens it.
+  the new folder, and **Open plugin folder...** in the Hub tab's sort menu (the
+  button next to the search bar) opens it.
 - **Watch folder for changes** loads a JAR about two seconds after it stops
   changing. Build somewhere else and copy the finished JAR into the folder. If a
   JAR can't be loaded, watching stops and the error is shown. Fix the JAR, then
-  tick **Watch folder for changes** again. Keep one JAR per plugin.
+  tick **Watch folder for changes** again. Keep one JAR per plugin. Your choice is
+  saved in your profile, so watching starts again the next time Microbot starts.
+  A watch that stopped on a JAR it couldn't load stays off until you tick it again.
 - A Plugin Hub plugin that the Hub has blocked (disabled or a broken version)
   stays in the folder but is not loaded. Rescan tells you once, and watching
   carries on without it. Remove it in the Plugin Hub, or install a working

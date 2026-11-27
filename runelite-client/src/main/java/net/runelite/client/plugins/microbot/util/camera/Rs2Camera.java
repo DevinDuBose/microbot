@@ -128,9 +128,9 @@ public class Rs2Camera {
         Microbot.getClient().setCameraSpeed(3f);
 
         if (getAngleTo(targetDegrees) > maxAngle) {
-            holdUntil(KeyEvent.VK_LEFT, () -> Math.abs(getAngleTo(targetDegrees)) <= maxAngle);
+            holdUntil(KeyEvent.VK_LEFT, () -> getAngleTo(targetDegrees) <= maxAngle);
         } else if (getAngleTo(targetDegrees) < -maxAngle) {
-            holdUntil(KeyEvent.VK_RIGHT, () -> Math.abs(getAngleTo(targetDegrees)) <= maxAngle);
+            holdUntil(KeyEvent.VK_RIGHT, () -> getAngleTo(targetDegrees) >= -maxAngle);
         }
         Microbot.getClient().setCameraSpeed((float) defaultCameraSpeed);
     }
@@ -324,6 +324,7 @@ public class Rs2Camera {
         long pauseGeneration = ScriptPauseController.getGeneration();
         Microbot.getClientThread().invokeLater(() -> {
             if (ScriptPauseController.isPaused() || pauseGeneration != ScriptPauseController.getGeneration()) return;
+            if (Microbot.getClient().getGameState() != GameState.LOGGED_IN) return;
             Microbot.getClient().runScript(ScriptID.CAMERA_DO_ZOOM, zoom, zoom);
         });
     }

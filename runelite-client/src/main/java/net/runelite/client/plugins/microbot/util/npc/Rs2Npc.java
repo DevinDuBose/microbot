@@ -614,6 +614,7 @@ public class Rs2Npc {
      */
     @Deprecated(since = "1.7.2", forRemoval = true)
     public static boolean interact(NPC npc, String action) {
+        if (npc == null) return false;
         return interact(new Rs2NpcModel(npc), action);
     }
 
@@ -723,6 +724,11 @@ public class Rs2Npc {
                 Rs2Camera.turnTo(npc);
             }
 
+            final Rectangle clickArea = Rs2UiHelper.clearActorClickArea(npc, npc.getName());
+            if (clickArea == null) {
+                return false;
+            }
+
             Microbot.doInvoke(new NewMenuEntry()
                     .param0(0)
                     .param1(0)
@@ -733,7 +739,7 @@ public class Rs2Npc {
                     .actor(npc)
                     .option(action)
                     ,
-                Rs2UiHelper.getActorClickbox(npc));
+                clickArea);
             return true;
 
         } catch (Exception ex) {
@@ -791,6 +797,7 @@ public class Rs2Npc {
      */
     @Deprecated(since = "1.7.2", forRemoval = true)
     public static boolean interact(NPC npc) {
+        if (npc == null) return false;
         return interact(new Rs2NpcModel(npc), "");
     }
 
@@ -979,6 +986,7 @@ public class Rs2Npc {
      */
     public static boolean pickpocket(Map<NPC, HighlightedNpc> highlightedNpcs) {
         for (NPC npc : highlightedNpcs.keySet()) {
+            if (npc == null) return false;
             return interact(new Rs2NpcModel(npc), "pickpocket");
         }
         return false;
@@ -993,6 +1001,7 @@ public class Rs2Npc {
      * @return {@code true} if the pickpocket action was successfully executed, {@code false} otherwise.
      */
     public static boolean pickpocket(NPC npc) {
+        if (npc == null) return false;
         return interact(npc instanceof Rs2NpcModel ? (Rs2NpcModel) npc : new Rs2NpcModel(npc), "pickpocket");
     }
 
@@ -1314,11 +1323,11 @@ public class Rs2Npc {
     public static boolean hoverOverActor(Actor actor) {
         if (!Rs2AntibanSettings.naturalMouse) {
             if (Rs2AntibanSettings.devDebug)
-                Microbot.log("Natural mouse is not enabled, can't hover");
+                Microbot.log("Hover skipped: 'Aim Clicks From Cursor' is off in Antiban > Mouse");
             return false;
         }
-        Rectangle clickbox = Rs2UiHelper.getActorClickbox(actor);
-        if (Rs2UiHelper.isFallbackRectangle(clickbox)) {
+        Rectangle clickbox = Rs2UiHelper.clearHoverArea(Rs2UiHelper.getActorClickbox(actor));
+        if (clickbox == null) {
             return false;
         }
         Point point = Rs2UiHelper.getClickingPoint(clickbox, true);

@@ -27,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.FileTime;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -106,7 +107,8 @@ public class LivePluginManagerTest {
             enabled.put(call.getArgument(1), call.getArgument(2));
             return null;
         }).when(config).setConfiguration(anyString(), anyString(), any(Boolean.class));
-        when(plugins.startPlugin(any(Plugin.class))).thenAnswer(call -> {
+        // Install, update and reload restarts are not the player using a plugin.
+        when(plugins.startPlugin(any(Plugin.class), eq(false))).thenAnswer(call -> {
             assertTrue("Plugin startup must run on EDT", SwingUtilities.isEventDispatchThread());
             Plugin plugin = call.getArgument(0);
             assertNotSame("EDT callbacks must retain the shared client context loader",
@@ -163,7 +165,6 @@ public class LivePluginManagerTest {
 
     @Test
     public void installsPluginCompiledForJava17() throws Exception {
-        // Regression: ASM 9.0 rejected class file major version 61 before the JVM saw the class.
         Assume.assumeTrue("Needs a Java 17+ test JVM", Runtime.version().feature() >= 17);
         fixtureClassVersion = Opcodes.V17;
         success(manager.install(fixture("java17.jar", "1.0", false)));
@@ -289,7 +290,7 @@ public class LivePluginManagerTest {
         assertTrue(Files.exists(directory.resolve("FixturePlugin.jar")));
         String reason = hub.getBlockedPlugins().get("FixturePlugin");
         assertNotNull(reason);
-        assertTrue(reason, reason.startsWith("disabled upstream"));
+        assertTrue(reason, reason.startsWith("turned off"));
         verify(plugins, never()).preparePlugin(any(), anyCollection());
     }
 
@@ -406,6 +407,26 @@ public class LivePluginManagerTest {
     }
 
     @Test
+    public void hubRemoveDeletesAnUnloadableJarThatWasNotRecordedAsAHubInstall() throws Exception {
+        Path stub = directory.resolve("HueyPrayerPlugin.jar");
+        Manifest manifest = new Manifest();
+        manifest.getMainAttributes().put(Attributes.Name.MANIFEST_VERSION, "1.0");
+        try (JarOutputStream output = new JarOutputStream(Files.newOutputStream(stub), manifest)) {
+            output.putNextEntry(new JarEntry("readme.txt"));
+            output.write("no plugin here".getBytes(StandardCharsets.UTF_8));
+            output.closeEntry();
+        }
+        await(manager.rescan());
+        assertTrue(manager.getInstalledPlugins().isEmpty());
+
+        OperationResult result = await(manager.removeHub("HueyPrayerPlugin"));
+
+        assertTrue(result.getMessage(), result.isSuccess());
+        assertEquals("Removed HueyPrayerPlugin. Settings were kept.", result.getMessage());
+        assertFalse(Files.exists(stub));
+    }
+
+    @Test
     public void failedReplacementRestoresRunningPreviousVersionAndInstalledBytes() throws Exception {
         Path v1 = fixture("v1.jar", "1.0", false);
         Path bad = fixture("bad.jar", "2.0", true);
@@ -518,6 +539,24 @@ public class LivePluginManagerTest {
         assertTrue(failure.getMessage(), failure.getMessage().contains("different plugin"));
         assertSame(original, onlyPlugin());
         assertEquals(1, prepared.size());
+    }
+
+    @Test
+    public void folderWatchingTheUserTurnedOnSurvivesARestart() throws Exception {
+        manager.setWatching(true);
+        verify(config).setConfiguration("microbotPluginManager", "watchFolder", true);
+
+        success(manager.shutdown());
+        verify(config, never()).setConfiguration("microbotPluginManager", "watchFolder", false);
+
+        when(config.getConfiguration("microbotPluginManager", "watchFolder")).thenReturn("true");
+        manager = newManager(false);
+        assertFalse(manager.isWatching());
+        manager.loadAtStartup();
+        assertTrue(manager.isWatching());
+
+        manager.setWatching(false);
+        verify(config).setConfiguration("microbotPluginManager", "watchFolder", false);
     }
 
     @Test
@@ -702,6 +741,8 @@ public class LivePluginManagerTest {
         assertTrue(manager.getInstalledPlugins().isEmpty());
         assertFalse(manager.getWatchStatus().isEmpty());
         assertTrue(registered.isEmpty());
+        // A watch that stopped on a bad JAR stays off at the next start, matching the unticked box.
+        verify(config).setConfiguration("microbotPluginManager", "watchFolder", false);
         manager.setWatching(false);
         assertEquals("", manager.getWatchStatus());
     }
@@ -727,6 +768,53 @@ public class LivePluginManagerTest {
         assertEquals(0, runtimeJarCount());
         assertTrue(registered.isEmpty());
         assertTrue(active.isEmpty());
+    }
+
+    @Test
+    public void startupLoadsInstalledHubJarWithoutRewritingItOrItsOrigin() throws Exception {
+        Path jar = directory.resolve("FixturePlugin.jar");
+        Files.copy(fixture("v1.jar", "1.0", false), jar);
+        Path origin = directory.resolve("FixturePlugin.jar.origin");
+        Files.write(origin, ("hubId=FixturePlugin\nsha256=" + LivePluginManager.hash(jar) + "\n")
+                .getBytes(StandardCharsets.UTF_8));
+        FileTime installedAt = FileTime.from(1_600_000_000L, TimeUnit.SECONDS);
+        Files.setLastModifiedTime(jar, installedAt);
+        Files.setLastModifiedTime(origin, installedAt);
+
+        manager.loadAtStartup();
+
+        assertEquals("1.0", resource(onlyPlugin()));
+        assertEquals("FixturePlugin", manager.getInstalledPlugins().get(0).getHubId());
+        assertEquals("An unchanged installed JAR must not be replaced on disk",
+                installedAt, Files.getLastModifiedTime(jar));
+        assertEquals("An unchanged origin file must not be replaced on disk",
+                installedAt, Files.getLastModifiedTime(origin));
+    }
+
+    @Test
+    public void fileSystemFailureMessageIsPlainLanguageWithOnlyTheFileName() {
+        String inUse = "Microbot was not allowed to change AutoFisher.jar. Another Microbot client may be using it:"
+                + " close the other clients and try again. If no other client is open, check that the file or folder"
+                + " is not read-only.";
+        assertEquals(inUse, LivePluginManager.message(new java.nio.file.AccessDeniedException(
+                "C:\\Users\\me\\.runelite\\microbot-plugins\\.install-1.tmp",
+                "C:\\Users\\me\\.runelite\\microbot-plugins\\AutoFisher.jar", null)));
+        assertEquals(inUse, LivePluginManager.message(new java.nio.file.FileSystemException(
+                "/home/me/.runelite/microbot-plugins/AutoFisher.jar", null,
+                "The process cannot access the file because it is being used by another process")));
+        assertEquals("AutoFisher.jar is no longer in the plugin folder."
+                        + " Put it back or reinstall it from the Plugin Hub, then refresh.",
+                LivePluginManager.message(
+                        new java.nio.file.NoSuchFileException("/home/me/.runelite/microbot-plugins/AutoFisher.jar")));
+        assertEquals("Could not access AutoFisher.jar (No space left on device)."
+                        + " Check that the plugin folder is readable and writable and that no other client is open.",
+                LivePluginManager.message(new java.nio.file.FileSystemException(
+                        "/home/me/.runelite/microbot-plugins/AutoFisher.jar", null, "No space left on device")));
+        assertEquals("Could not access a plugin file."
+                        + " Check that the plugin folder is readable and writable and that no other client is open.",
+                LivePluginManager.message(new java.nio.file.FileSystemException(null)));
+        assertEquals("plain", LivePluginManager.message(new IllegalStateException("plain")));
+        assertEquals("IllegalStateException", LivePluginManager.message(new IllegalStateException()));
     }
 
     private long runtimeJarCount() throws Exception {
@@ -776,7 +864,6 @@ public class LivePluginManagerTest {
         }
     }
 
-    /** Class-file version written into fixture plugin classes. */
     private int fixtureClassVersion = Opcodes.V11;
 
     private Path fixture(String filename, String version, boolean failStart) throws Exception {
@@ -848,5 +935,67 @@ public class LivePluginManagerTest {
         }
         method.visitMaxs(0, 0);
         method.visitEnd();
+    }
+
+    private Map<String, String> recordBlocked() {
+        Map<String, String> blocked = new java.util.concurrent.ConcurrentHashMap<>();
+        manager.setLoadPolicy(new LivePluginManager.LoadPolicy() {
+            @Override
+            public String blockReason(String internalName, PluginDescriptor descriptor) {
+                return null;
+            }
+
+            @Override
+            public void blocked(String internalName, String version, String phase, String reason) {
+                blocked.put(internalName, reason);
+            }
+
+            @Override
+            public void loaded(String internalName) {
+                blocked.remove(internalName);
+            }
+        });
+        return blocked;
+    }
+
+    @Test
+    public void startupLoadFailureClearsOnceThatJarLoads() throws Exception {
+        Map<String, String> blocked = recordBlocked();
+        Path jar = directory.resolve("MyScript-1.0.jar");
+        Files.write(jar, "not a valid plugin ZIP".getBytes(StandardCharsets.UTF_8));
+        manager.loadAtStartup();
+        assertTrue(blocked.containsKey("MyScript-1.0"));
+
+        Files.copy(fixture("v1.jar", "1.0", false), jar, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        success(manager.rescan());
+
+        assertFalse(blocked.containsKey("MyScript-1.0"));
+    }
+
+    @Test
+    public void startupLoadFailureClearsOnceThatJarIsGone() throws Exception {
+        Map<String, String> blocked = recordBlocked();
+        Path jar = directory.resolve("MyScript-1.0.jar");
+        Files.write(jar, "not a valid plugin ZIP".getBytes(StandardCharsets.UTF_8));
+        manager.loadAtStartup();
+        assertTrue(blocked.containsKey("MyScript-1.0"));
+
+        Files.delete(jar);
+        await(manager.rescan());
+
+        assertFalse(blocked.containsKey("MyScript-1.0"));
+    }
+
+    // The old folder keeps its JARs, but nothing watches them any more.
+    @Test
+    public void startupLoadFailureClearsWhenThePluginFolderChanges() throws Exception {
+        Map<String, String> blocked = recordBlocked();
+        Files.write(directory.resolve("MyScript-1.0.jar"), "not a valid plugin ZIP".getBytes(StandardCharsets.UTF_8));
+        manager.loadAtStartup();
+        assertTrue(blocked.containsKey("MyScript-1.0"));
+
+        manager.changePluginDirectory(temporary.newFolder("moved").toPath()).get();
+
+        assertFalse(blocked.containsKey("MyScript-1.0"));
     }
 }

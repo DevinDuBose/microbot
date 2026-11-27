@@ -630,7 +630,7 @@ WorldPoint location = Rs2Player.getWorldLocation();
 return location != null && location.getY() >= 6400;
 ```
 
-**Where this applies:** `Rs2Player.isInCave` and any helper that reads `Rs2Player.getWorldLocation()` during a walk or transport handoff.
+**Where this applies:** `Rs2Player.isInCave`, `Rs2WalkerDoors.isInStrongholdOfSecurity` and any helper that reads `Rs2Player.getWorldLocation()` during a walk or transport handoff.
 
 **Defensive check:** Mock `Rs2PlayerStateCache.getLocalPlayerPosition()` to return `null` and assert the predicate is `false`, as in `Rs2PlayerIsInCaveTest`.
 
@@ -679,3 +679,63 @@ In an instance (player-owned house, Tempoross), `TileObject.getWorldLocation()` 
 **Where this applies:** `Rs2TileObjectModel.click`, `Rs2NpcModel.click`, `Rs2Npc.interact` and any helper that starts a can't-reach recovery walk.
 
 **Defensive check:** `Rs2TileObjectModelClickRecoveryTest.walksToTheTemplateTileInAnInstance`, `clicksWithoutWalkingOrCountingOnTheClientThread` and `CantReachTargetRecoveryTest.staleAttemptsDoNotCarryOverToALaterRecovery`.
+
+## 35. A door next to a walled edge does not always own that edge
+
+When a route click is refused, the walker does not learn the edge as walled if an actioned door sits within one tile of it. This exists for double gates, where only one wing has the Open action. A plain wall can also have an unrelated door beside it. The claim on that edge must not stay alive just because the same refused click keeps renewing it. Track when refusals of this exact edge started in `adjacentRefusalSinceMs`. That tracking is kept apart from the door claim, so it survives a claim that expires between slow walker passes, and it only restarts after a gap of `WalledDoorClaimPolicy.ADJACENT_REFUSAL_GAP_MS`. Once the edge has been refused for longer than `WalledDoorClaimPolicy.FRESH_MS` without opening, drop the claim, learn the edge and replan. The block lasts for this walk only: it is recorded with `DoorAttemptLedger.recordWalkScopedBlock`, and `withdrawWalkScopedDoorBlocks` gives a real double gate that was slow to open a fresh chance on the next walk. A plain wall with no door nearby is still learned for the whole session.
+
+Keep two answers apart. "A door sits beside the edge" (`Rs2WalkerDoors.classifyDoorAdjacentToEdge` returns anything but `NONE`) decides the scope: the block stays walk-scoped. "The adjacent-door handler can act on that door" (`ACTIONABLE`: not blacklisted, not recently opened, not a catalog transport) decides whether to wait on a claim at all. While the claim is held, `resolveActiveDoorClaim` must run `handleDoorAdjacentToClaimedEdge`, because the exact-segment door scan never finds a door that is only beside the edge. When the handler declines, the walker still approaches the edge. An edge is struck out in `struckOutAdjacentDoorEdges` when the handler started a click on the door (`AdjacentDoorOutcome.ATTEMPTED`, which also counts a click that failed) and the edge was refused again afterwards. That covers both endings: the door stayed shut until the claim window was spent, or the door opened (so it now reads `UNUSABLE` or `NONE`) and the step is still walled. A struck-out edge is learned at the first refusal for `WalledDoorClaimPolicy.ADJACENT_STRIKE_OUT_MS`, after which the door gets another try.
+
+The walker should not be sent across such a wall in the first place. `LiveCollisionCapture.findDoorEdges` records only a wall door's own oriented edge as known and passable (`LiveCollisionDoorMask.markWall`). Every other edge touching the door's tile is deferred (`markWallFootprint`) and left unknown, so the static map decides. Do not record those edges passable: a fixed wall can share the tile with a door. Do not record them from the live flags either: a closed door's flags there were persisted as walls and sealed the Falador farm. Bump `LiveCollisionCapture.CAPTURE_VERSION` whenever this changes, or persisted regions keep the old edges.
+
+**Why this matters:** In 2.6.50, Mahogany Homes stood still for 20 minutes on East Ardougne 2656,3293 while walking to the bank. The edge 2656,3292 -> 2656,3291 is a wall with a door beside it. Every pass logged `walled_door_owned ... state=await-door-handler`, and the edge was never learned. In 2.6.55 the same edge was held for 6 seconds on every walk while nothing clicked the door, then learned for that walk only, so each walk stalled again. The shipped collision map has this edge as a wall (the whole line x=2650..2657 on the north side of y=3291) and routes around it to the west; so the route across it has to come from the live overlay. Up to capture version 3, `LiveCollisionCapture.findDoorEdges` exempted every edge touching an openable wall door's tile and `build` recorded it known and passable, which overrides the static wall. Version 4 leaves those edges unknown. This has not been confirmed in game: the object beside this edge is not identified, and the cause only holds if it is a wall door standing on 2656,3292 or 2656,3291.
+
+**Where this applies:** `Rs2WalkerMovement.learnWalledRouteEdge`, `Rs2Walker.resolveActiveDoorClaim` and any heuristic that hands a refused edge to the door pipeline instead of learning it.
+
+**Defensive check:** `WalledDoorClaimPolicyTest.adjacentClaimKeptFreshByTheSameRefusalIsSpentAfterOneWindow`, `refusalsSlowerThanTheClaimWindowStillSpendTheAdjacentClaim`, `WalledEdgeBesideDoorLearningTest.spentClaimLearnsTheEdgeForThisWalkOnlyAndDropsTheClaim`, `aDoorTheHandlerCannotActOnIsNotClaimedAndBlocksTheEdgeForThisWalkOnly`, `anEdgeWhoseDoorWasTriedAndFailedIsNotClaimedAgainOnTheNextWalk`, `anEdgeWhoseDoorOpenedButStayedWalledIsNotClaimedAgainOnTheNextWalk`, `AdjacentDoorHandlerTest`, and `LiveCollisionTest.wallBesideAWallDoorIsLeftToTheStaticMap`.
+
+## 36. A clicked home teleport is not a cast that started
+
+`Rs2Magic.quickCast(String)` returns `true` once the spell widget was clicked. The game can still answer with "You can't use that teleport at the moment." and never start the cast. Before waiting the long home teleport landing window, confirm that an animation started after the click (or that the player already landed). `Rs2Player.isAnimating()` is not that signal: it stays true for 600 ms after any earlier animation. When no cast started, block that home teleport for the rest of the walk, whatever tile the next plan starts from, and report the transport as not handled. The tile-keyed refusal ledger alone lets a replan from another tile cast it again. All four spellbook home teleports share this path.
+
+**Why this matters:** In 2.6.57 a quest walk from Varrock chose the Lumbridge Home Teleport as its first leg. The game refused the cast, and the walker waited the full 35 s landing window with no log line while the character stood still.
+
+**Pattern to follow:**
+
+```java
+// Wrong: the click succeeded, so wait 35 s for a landing that may never come.
+landed = sleepUntilTrue(() -> isPlayerWithinChebyshevOf(dest, OFFSET), 600, 35000);
+
+// Right: give the cast a short window to start, then wait for the landing, and act on the outcome.
+Instant animationBeforeCast = Rs2Player.lastAnimationTime;
+// ... click the spell ...
+landed = settleHomeTeleport(transport, awaitHomeTeleportLanding(
+        () -> animationStartedAfter(animationBeforeCast, Rs2Player.lastAnimationTime),
+        () -> isPlayerWithinChebyshevOf(dest, OFFSET),
+        () -> Thread.currentThread().isInterrupted() || InputArbiter.isHuman(),
+        HOME_TELEPORT_CAST_START_TIMEOUT_MS, HOME_TELEPORT_LANDING_TIMEOUT_MS));
+```
+
+**Where this applies:** `Rs2WalkerTransports.awaitHomeTeleportLanding`, `settleHomeTeleport`, `PathfinderConfig.blockTeleportForWalk` and any wait that follows a spell or item click whose only success signal is the click itself.
+
+**Defensive check:** `Rs2WalkerTransportsCombatTest.refusedHomeTeleportCastDoesNotWaitForTheLanding`, `abortedWaitIsNotReportedAsARefusedCast`, `onlyAnAnimationAfterTheClickCountsAsACastStart`, `onlyARefusedCastBlocksTheHomeTeleportForTheWalk`, `refusedHomeTeleportIsNotPlannedAgainFromAnyStartTileUntilTheNextWalk` and `everySpellbookHomeTeleportSharesTheHomeTeleportWait`.
+
+## 37. A can't-reach recovery walk that ends beside the object still clicks it
+
+The recovery walk asks the walker for a tile within 2 of the object's own tile. An object set into a wall (a cave mouth) has no tile around it that the walker accepts as an arrival, so `Rs2Walker.walkTo` returns `false` while the player already stands 2 tiles away, where the game accepts the click. When the walk returns `false`, check `CantReachTargetRecovery.withinRange(distanceToPlayer(), CANT_REACH_RECOVERY_DISTANCE)`. Inside the range, clear `Microbot.cantReachTarget` and send the click. Keep the attempt count: only the game answering can't-reach again raises it, so the paused-scripts box still shows after 3 to 5 refused clicks. Outside the range, or with an unknown distance, refuse the click as before.
+
+**Why this matters:** In 2.6.57, Gem Crab Killer never crawled through cave 57631 at (1279,3168) to the next crab. Three recovery walks stopped at (1277,3168) with `arrival_declined_unreachable` and `path-endpoint-short-of-target`, the cave was never clicked again, and the third attempt paused all scripts. The player then crawled through by hand from (1277,3169).
+
+**Where this applies:** `Rs2TileObjectModel.click` (`recoverFromCantReach`).
+
+**Defensive check:** `Rs2TileObjectModelClickRecoveryTest.clicksWhenTheRecoveryWalkEndsWithinRangeOfTheObject`, `doesNotClickWhenTheRecoveryWalkFailsAwayFromTheObject`, `pausesOnlyAfterTheGameKeepsRefusingClicksBesideTheObject` and `CantReachTargetRecoveryTest.onlyAKnownDistanceInsideTheRangeCountsAsBesideTheTarget`.
+
+## 38. A `Tile` held off the client thread can lose its WorldView
+
+`Tile.getWorldLocation()` resolves through the tile's own WorldView. A script thread that holds tiles while the scene is replaced (region load, logout, world hop) gets a `NullPointerException` from `WorldPoint.fromScene` instead of a location. Treat a tile whose world location cannot be resolved as "no path".
+
+**Why this matters:** Telemetry for 2.6.58 recorded `Cannot invoke "net.runelite.api.WorldView.getBaseX()" because "wv" is null` from `Rs2WorldPoint.pathTo`, reached through `distanceToPath` in an AIO Fighter NPC filter. The path tiles came back from `Rs2Tile.pathTo` on the client thread, and the loop that read their world locations ran afterwards on the script thread.
+
+**Where this applies:** `Rs2WorldPoint.pathTo` (returns `null`, so `distanceToPath` returns `Integer.MAX_VALUE`) and any helper that reads `Tile.getWorldLocation()` off the client thread after the tiles were collected.
+
+**Defensive check:** `Rs2WorldPointStaleCheckpointTileTest.pathToReturnsNullWhenACheckpointTileHasLostItsWorldView`.

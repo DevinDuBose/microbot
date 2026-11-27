@@ -19,6 +19,7 @@ import static net.runelite.client.plugins.microbot.util.Global.sleepUntilTrue;
 
 public class Rs2Dialogue {
     private static final String CLICK_HERE_TO_CONTINUE = "Click here to continue";
+    private static final String OPTION_PLEASE_WAIT = "Please wait...";
 
     /**
      * Checks if the player is currently in a dialogue state.
@@ -753,6 +754,19 @@ public class Rs2Dialogue {
         return false;
     }
 
+    public static boolean isOptionSelectionPending() {
+        if (!hasSelectAnOption()) return false;
+
+        return isPendingOptionList(getDialogueOptions().stream().map(Widget::getText).collect(Collectors.toList()));
+    }
+
+    static boolean isPendingOptionList(List<String> optionTexts) {
+        if (optionTexts == null || optionTexts.isEmpty()) return true;
+
+        return optionTexts.stream()
+                .anyMatch(text -> text != null && Rs2UiHelper.stripTagsToSpace(text).trim().equalsIgnoreCase(OPTION_PLEASE_WAIT));
+    }
+
     /**
      * Presses the key the game itself binds to this option, read from the widget's key listener.
      *
@@ -775,23 +789,27 @@ public class Rs2Dialogue {
     }
 
     /**
-     * Detects a quest-start prompt (e.g. "Would you like to start the Cook's Assistant quest?")
-     * and clicks the "Yes" option. Matches case-insensitively on prefix + suffix + keyword
-     * so it catches the OSRS convention across quests without picking up unrelated prompts
-     * like "Would you like to start a fire?".
+     * Detects a quest-start prompt (e.g. "Start the Family Crest quest?" or
+     * "Would you like to start the Cook's Assistant quest?") and clicks the "Yes" option.
+     * Matches case-insensitively on prefix + suffix + keyword so it catches the OSRS
+     * convention across quests without picking up unrelated prompts like
+     * "Would you like to start a fire?".
      *
      * @return true if a quest-start prompt was detected and Yes was clicked
      */
     public static boolean acceptQuestStartDialogue() {
-        String question = getQuestion();
+        if (!isQuestStartQuestion(getQuestion())) return false;
+
+        return clickOption("Yes", false);
+    }
+
+    static boolean isQuestStartQuestion(String question) {
         if (question == null) return false;
 
         String q = question.toLowerCase().trim();
-        if (!q.startsWith("would you like to start")) return false;
+        if (!q.startsWith("would you like to start") && !q.startsWith("start the ")) return false;
         if (!q.contains("quest")) return false;
-        if (!q.endsWith("?")) return false;
-
-        return clickOption("Yes", false);
+        return q.endsWith("?");
     }
 
 	/**

@@ -282,7 +282,7 @@ An ordinary logout can be a break or world hop, so it must keep normal AutoLogin
 
 ## 16. Bank widgets can be missing or blank right after the bank opens
 
-`BANK_ITEM_CONTAINER` can be null and the `BANK_ITEM_COUNT_TOP` text can be `""` while the bank interface is opening, closing or rebuilding. Never `assert` a widget non-null (asserts are disabled at runtime) and never `Integer.parseInt` widget text without handling blank or non-numeric input. `Rs2Bank.getBankItemCount()` returns 0 for unpopulated text, and `scrollBankToSlot` returns false before computing a scroll when the container is missing. The looting bag view (`15:11`) can be unloaded or have null/empty children once the bag closes, so `depositLootingBag` waits on `Rs2Bank.isLootingBagViewEmpty()`, which reads the widget on the client thread and treats a missing widget or children as emptied.
+`BANK_ITEM_CONTAINER` can be null and the `BANK_ITEM_COUNT_TOP` text can be `""` while the bank interface is opening, closing or rebuilding. Never `assert` a widget non-null (asserts are disabled at runtime) and never `Integer.parseInt` widget text without handling blank or non-numeric input. `Rs2Bank.getBankItemCount()` returns 0 for unpopulated text, and `scrollBankToSlot` returns false before computing a scroll when the container is missing. `VarbitID.BANK_CURRENTTAB` is only an item tab for 0-9; other views use higher values (the potion store is 15), so `scrollBankToSlot` also returns false then instead of indexing the nine tab counts. The looting bag view (`15:11`) can be unloaded or have null/empty children once the bag closes, so `depositLootingBag` waits on `Rs2Bank.isLootingBagViewEmpty()`, which reads the widget on the client thread and treats a missing widget or children as emptied.
 
 **Defensive check:** Run `Rs2BankUnloadedWidgetsTest` and `Rs2BankLootingBagViewTest`.
 
@@ -317,6 +317,48 @@ After sending Destroy, `Rs2Inventory` waits for the confirm dialog (`584:0`) and
 **Why this matters:** `invokeMenu` ignored the wait result and called `getId()` on the missing widget, so the NPE escaped `Rs2Inventory.interact` and crashed the caller's client-thread invoke.
 
 **Defensive check:** Run `Rs2InventoryInvokeMenuTest`.
+
+## 21. An inventory lookup returns null when the item is not there
+
+`Rs2Inventory.get(id)` and `get(name, exact)` return null for an item that is not in the inventory. A helper that takes `Rs2ItemModel` arguments, or delegates to one with the result of `get`, must return false for a null item before it sends any click. `Rs2Inventory.combine` returns false when either item is null, before selecting the primary item.
+
+**Why this matters:** `combine(int, int)` and `combine(String, String)` passed the lookups straight through, so a script that ran out of one material got an NPE on its script thread, and when only the secondary item was missing the primary item stayed selected with the Use cursor active.
+
+**Defensive check:** Run `Rs2InventoryCombineTest`.
+
+## 22. A worn teleport item may only expose a generic Teleport op
+
+Walker teleport rows name the destination after the colon (`Hunter cape: Feldip Hills`), but not every worn item has that destination as an equipment op or sub-op. The Hunter cape only has `Teleport`, which opens a destination choice. `Rs2Equipment.invokeMenu` logs an error and returns false for an op the item does not have.
+
+**Why this matters:** the walker asked the worn Hunter cape for `feldip hills` on every attempt, the teleport never fired, and the failed handler was never struck out, so the same route was retried in a loop.
+
+A teleport item works from any tile, so a strike-out keyed on the route-step tile alone lets the same teleport be picked again after the replan moves the player. A struck-out teleport without a catalog origin is also blocked by name for the rest of the walk (`Rs2PathApi.blockTeleportForWalk`), and the player is told once through `Microbot.status`.
+
+**Defensive check:** Run `Rs2WalkerUnitTest` and `TransportRefusalExecutorTest`. A new multi-destination item belongs in `isDialogueBasedTeleportItem`.
+
+## 23. A worn teleport op can be named differently from the inventory op
+
+Walker teleport rows use the inventory op text (`Morytania legs: Burgh Teleport`), but the worn Morytania legs show `Ectofuntus Pit` and `Burgh de Rott` instead of `Ecto Teleport` and `Burgh Teleport`. `Rs2WalkerTransports.wornTeleportAction` maps the inventory text to the worn op when the item has no equipment op containing it.
+
+**Why this matters:** `Rs2Equipment.invokeMenu` logged `does not have a subaction=burgh teleport` and returned false, so worn Morytania legs never teleported and the walker kept picking the same route.
+
+**Defensive check:** Run `Rs2WalkerUnitTest`. Add a new pair to `WORN_TELEPORT_ACTION_ALIASES` when another item's worn op text differs.
+
+## 24. A worn teleport row with a category needs the category op first
+
+Some walker rows have a middle category (`Max cape: Other Teleports: Hunter Guild`). The worn Max cape has `Other Teleports`, `Fishing Teleports` and `POH Portals` as ops, but has no op or sub-op for the destination. `Rs2WalkerTransports.wornTeleportCategoryAction` returns the category op when the destination is not an op or sub-op, and the walker then picks the destination in the select-an-option dialogue.
+
+**Why this matters:** the walker asked the worn Max cape for `hunter guild`, `Rs2Equipment.invokeMenu` logged `does not have a subaction=hunter guild` and returned false, and the walker used up its strikes on a teleport the player owns.
+
+**Defensive check:** Run `Rs2WalkerUnitTest`.
+
+## 25. Equip an item with the verb it actually exposes
+
+`Rs2Inventory.wear` and `wield` used to send a fixed `"wear"` / `"wield"` op. Some equippable items expose neither: the cattleprod (Sheep Herder) only has `Equip`. `Rs2Inventory.equipAction` picks the first of `Wear`, `Wield`, `Equip` that the item's inventory actions contain, and falls back to `"wield"` only when the composition has not loaded yet.
+
+**Why this matters:** `wear(cattleprod)` returned true while the menu op did not exist, so the cattleprod was never equipped and the quest script kept retrying the step.
+
+**Where this applies:** `Rs2Inventory.wear` / `wield` and any new helper that equips by a fixed verb.
 
 ## Terminal supply stops need observed logout
 

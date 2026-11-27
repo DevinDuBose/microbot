@@ -1632,11 +1632,11 @@
 2684 9436 0	2697 9436 0	Enter;Crevice;30198
 2697 9436 0	2684 9436 0	Enter;Crevice;30198
 # Brimhaven Dungeon - CKR Fairy Ring Alternate Entrance
-2761 3062 0	2734 9478 0	Climb;Rope;66
-2761 3063 0	2734 9478 0	Climb;Rope;66
-2760 3064 0	2734 9478 0	Climb;Rope;66
-2760 3061 0	2734 9478 0	Climb;Rope;66
-2734 9478 0	2760 3061 0	Use;Crevice;30201
+2761 3062 0	2734 9478 0	Climb;Rope;66					5629>0
+2761 3063 0	2734 9478 0	Climb;Rope;66					5629>0
+2760 3064 0	2734 9478 0	Climb;Rope;66					5629>0
+2760 3061 0	2734 9478 0	Climb;Rope;66					5629>0
+2734 9478 0	2760 3061 0	Use;Crevice;30201					5629>0
 
 # Karamja Volcano											
 2855 3169 0	2855 9569 0	Climb-down;Rocks;11441									
@@ -1687,6 +1687,12 @@
 2526 3172 1	2526 3172 0	Climb-down;Ladder;16679									
 2526 3172 0	2526 3172 1	Climb-up;Ladder;17026									
 2525 3171 1	2525 3171 0	Climb-down;Ladder;16679									
+
+# Khazard Battlefield tower (Tree Gnome Village)
+2509 3252 0	2509 3254 0	Climb-over;Crumbled wall;2185						111>4		3
+2509 3254 0	2509 3252 0	Climb-over;Crumbled wall;2185								3
+2502 3252 0	2502 3252 1	Climb-up;Ladder;16683								2
+2502 3252 1	2502 3252 0	Climb-down;Ladder;16679								2
 
 # Combat Training Camp
 2522 3375 0	2523 3375 0	Squeeze-through;Loose Railing;19171
@@ -3628,6 +3634,7 @@
 3502 3425 0	3502 3432 0	Cross-bridge;Tree;5003									
 3503 3431 0	3502 3425 0	Cross-bridge;Tree;5003									
 3501 3426 0	3502 3432 0	Cross-bridge;Tree;5003									
+3502 3430 0	3502 3432 0	Cross-bridge;Tree;5003									
 3485 3322 0	3493 9725 0	Open;Wooden doors;4132								1	
 3484 3322 0	3493 9725 0	Open;Wooden doors;4133								1	
 3493 9726 0	3485 3322 0	Open;Solid bronze door;17900								1	
@@ -4364,10 +4371,10 @@
 2818 3562 0	2817 3564 0	Climb-over;Stile;3730								6	
 2817 3564 0	2817 3561 0	Climb-over;Stile;3730								6	
 2816 3562 0	2817 3564 0	Climb-over;Stile;3730								6	
-2880 3596 0	2880 3593 0	Climb;Rocks;3722									
-2880 3593 0	2880 3596 0	Climb;Rocks;3723									
-2881 3596 0	2881 3593 0	Climb;Rocks;3722									
-2881 3593 0	2881 3596 0	Climb;Rocks;3723									
+2880 3596 0	2880 3593 0	Climb;Rocks;3722		CLIMBING_BOOTS=1							
+2880 3593 0	2880 3596 0	Climb;Rocks;3723		CLIMBING_BOOTS=1							
+2881 3596 0	2881 3593 0	Climb;Rocks;3722		CLIMBING_BOOTS=1							
+2881 3593 0	2881 3596 0	Climb;Rocks;3723		CLIMBING_BOOTS=1							
 2857 3613 0	2857 3611 0	Climb;Rocks;3748	15 Agility
 2856 3613 0	2856 3611 0	Climb;Rocks;3748	15 Agility
 2858 3627 0	2861 3627 0	Climb;Rocks;3790	15 Agility			Troll Stronghold
@@ -4403,9 +4410,9 @@
 2833 3627 0	2833 3629 0	Climb;Rocks;3748									
 2833 3629 0	2833 3627 0	Climb;Rocks;3748									
 2822 3635 0	2820 3635 0	Climb;Rocks;3748
-2827 3646 0	2823 10050 0	Open;Secret Door;3762									
+2827 3646 0	2823 10050 0	Open;Secret Door;3762					1=1
 2823 10050 0	2827 3646 0	Open;Exit;3761									
-2828 3646 0	2823 10050 0	Open;Secret Door;3762									
+2828 3646 0	2823 10050 0	Open;Secret Door;3762					1=1
 2824 10050 0	2827 3646 0	Open;Exit;3761									
 2825 10050 0	2827 3646 0	Open;Exit;3761									
 2852 10105 0	2852 10109 1	Climb-up;Stone Staircase;3788									
