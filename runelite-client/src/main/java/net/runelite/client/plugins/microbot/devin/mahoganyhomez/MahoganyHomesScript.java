@@ -9,7 +9,7 @@ import net.runelite.api.coords.WorldPoint;
 import net.runelite.api.gameval.InterfaceID;
 import net.runelite.client.plugins.microbot.Microbot;
 import net.runelite.client.plugins.microbot.Script;
-import net.runelite.client.plugins.microbot.shortestpath.ShortestPathPlugin;
+import net.runelite.client.plugins.microbot.util.walker.Rs2PathApi;
 import net.runelite.client.plugins.microbot.util.Global;
 import net.runelite.client.plugins.microbot.util.bank.Rs2Bank;
 import net.runelite.client.plugins.microbot.util.bank.enums.BankLocation;
@@ -305,9 +305,9 @@ public class MahoganyHomesScript extends Script {
             return;
         }
 
-        ShortestPathPlugin.getPathfinderConfig().setIgnoreTeleportAndItems(true);
+        Rs2PathApi.getPathfinderConfig().setIgnoreTeleportAndItems(true);
         BankLocation bankLocation = Rs2Bank.getNearestBank(currentHome.getLocation());
-        ShortestPathPlugin.getPathfinderConfig().setIgnoreTeleportAndItems(false);
+        Rs2PathApi.getPathfinderConfig().setIgnoreTeleportAndItems(false);
 
         if (!Rs2Bank.walkToBank(bankLocation)) {
             return;
