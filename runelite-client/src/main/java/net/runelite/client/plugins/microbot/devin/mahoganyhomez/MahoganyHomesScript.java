@@ -15,7 +15,7 @@ import net.runelite.client.plugins.microbot.util.bank.Rs2Bank;
 import net.runelite.client.plugins.microbot.util.bank.enums.BankLocation;
 import net.runelite.client.plugins.microbot.util.coords.Rs2WorldPoint;
 import net.runelite.client.plugins.microbot.util.dialogues.Rs2Dialogue;
-import net.runelite.client.plugins.microbot.util.gameobject.Rs2GameObject;
+import net.runelite.client.plugins.microbot.api.tileobject.models.Rs2TileObjectModel;
 import net.runelite.client.plugins.microbot.util.inventory.Rs2Inventory;
 import net.runelite.client.plugins.microbot.util.inventory.Rs2ItemModel;
 import net.runelite.client.plugins.microbot.util.keyboard.Rs2Keyboard;
@@ -169,11 +169,11 @@ public class MahoganyHomesScript extends Script {
     private void interactWithObject(GameObject object, Hotspot hotspot, String action) {
         final int varbBefore = Microbot.getVarbitValue(hotspot.getVarb());
 
-        // Rs2GameObject.interact walks to the object (and the game opens interior doors on the way)
+        // Rs2TileObjectModel.click walks to the object (and the game opens interior doors on the way)
         // when it's out of reach, and fires the real menu action when it's close. It returns false
         // while still walking, so we simply try again next tick instead of running door/ladder
         // heuristics -- that fragile pathing is what made the old script run in circles.
-        if (!Rs2GameObject.interact(object, action)) {
+        if (!new Rs2TileObjectModel(object).click(action)) {
             return;
         }
 

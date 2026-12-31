@@ -1,11 +1,11 @@
 package net.runelite.client.plugins.microbot.devin.construction;
 
-import net.runelite.api.GameObject;
 import net.runelite.api.gameval.InterfaceID;
 import net.runelite.client.plugins.microbot.Microbot;
 import net.runelite.client.plugins.microbot.Script;
+import net.runelite.client.plugins.microbot.api.tileobject.models.Rs2TileObjectModel;
+import net.runelite.client.plugins.microbot.api.tileobject.models.TileObjectType;
 import net.runelite.client.plugins.microbot.util.dialogues.Rs2Dialogue;
-import net.runelite.client.plugins.microbot.util.gameobject.Rs2GameObject;
 import net.runelite.client.plugins.microbot.util.inventory.Rs2Inventory;
 import net.runelite.client.plugins.microbot.util.keyboard.Rs2Keyboard;
 import net.runelite.client.plugins.microbot.util.npc.Rs2Npc;
@@ -66,7 +66,7 @@ public class ConstructionScript extends Script {
 
                 // Built furniture on the hotspot -> remove it so we can rebuild. Doing this first
                 // keeps the build/remove rhythm going even while the servant is away fetching.
-                GameObject built = nearestWithAction("Remove");
+                Rs2TileObjectModel built = nearestWithAction("Remove");
                 if (built != null) {
                     remove(built, method);
                     return;
@@ -92,7 +92,7 @@ public class ConstructionScript extends Script {
 
                 // Build if we have enough planks.
                 if (planks >= method.getPlanksPerBuild()) {
-                    GameObject hotspot = nearestWithAction("Build");
+                    Rs2TileObjectModel hotspot = nearestWithAction("Build");
                     if (hotspot != null) {
                         build(hotspot, method);
                         return;
@@ -123,18 +123,21 @@ public class ConstructionScript extends Script {
         return Rs2Npc.getNpc(servant.getNpcName());
     }
 
-    private GameObject nearestWithAction(String action) {
-        return Rs2GameObject.getGameObject(o -> Rs2GameObject.hasAction(o, action), HOTSPOT_RANGE);
+    private Rs2TileObjectModel nearestWithAction(String action) {
+        return Microbot.getRs2TileObjectCache().query()
+                .ofType(TileObjectType.GAME)
+                .where(o -> o.hasAction(action))
+                .nearest(HOTSPOT_RANGE);
     }
 
     private boolean isCreationMenuOpen() {
         return Rs2Widget.isWidgetVisible(InterfaceID.PohFurnitureCreation.FRAME);
     }
 
-    private void build(GameObject hotspot, ConstructionMethod method) {
+    private void build(Rs2TileObjectModel hotspot, ConstructionMethod method) {
         Microbot.status = "Building " + method.getDisplayName();
         int before = Rs2Inventory.count(method.getPlankId());
-        if (!Rs2GameObject.interact(hotspot, "Build")) {
+        if (!hotspot.click("Build")) {
             return;
         }
         if (!sleepUntil(this::isCreationMenuOpen, 3000)) {
@@ -157,9 +160,9 @@ public class ConstructionScript extends Script {
         sleepUntil(() -> !isCreationMenuOpen(), 2000);
     }
 
-    private void remove(GameObject built, ConstructionMethod method) {
+    private void remove(Rs2TileObjectModel built, ConstructionMethod method) {
         Microbot.status = "Removing " + method.getDisplayName();
-        if (!Rs2GameObject.interact(built, "Remove")) {
+        if (!built.click("Remove")) {
             return;
         }
         // "Really remove it?" confirmation -> Yes (option 1).
