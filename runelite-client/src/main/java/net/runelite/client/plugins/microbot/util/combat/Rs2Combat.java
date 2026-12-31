@@ -14,7 +14,6 @@ import net.runelite.client.plugins.microbot.util.equipment.Rs2Equipment;
 import net.runelite.client.plugins.microbot.util.inventory.Rs2ItemModel;
 import net.runelite.client.plugins.microbot.util.magic.Rs2CombatSpells;
 import net.runelite.client.plugins.microbot.util.magic.Rs2Magic;
-import net.runelite.client.plugins.microbot.util.npc.Rs2Npc;
 import net.runelite.client.plugins.microbot.util.tabs.Rs2Tab;
 import net.runelite.client.plugins.microbot.util.widget.Rs2Widget;
 
@@ -258,7 +257,14 @@ public class Rs2Combat {
     }
 
     public static boolean inCombatNotBraindamaged() {
-        return Rs2Npc.getNpcsForPlayer().anyMatch(npc -> Arrays.asList(npc.getComposition().getActions()).contains("Attack") && npc.getInteracting() == Microbot.getClient().getLocalPlayer());
+        return Microbot.getClientThread().runOnClientThreadOptional(() -> {
+            Player player = Microbot.getClient().getLocalPlayer();
+            for (NPC npc : Microbot.getClient().getTopLevelWorldView().npcs()) {
+                NPCComposition composition = npc == null || npc.getInteracting() != player ? null : npc.getTransformedComposition();
+                if (composition != null && Arrays.asList(composition.getActions()).contains("Attack")) return true;
+            }
+            return false;
+        }).orElse(false);
     }
 
     /**
