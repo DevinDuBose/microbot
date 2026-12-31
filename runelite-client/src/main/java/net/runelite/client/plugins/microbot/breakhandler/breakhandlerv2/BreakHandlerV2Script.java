@@ -14,6 +14,7 @@ import net.runelite.client.plugins.microbot.util.discord.Rs2Discord;
 import net.runelite.client.plugins.microbot.util.math.Rs2Random;
 import net.runelite.client.plugins.microbot.util.player.Rs2Player;
 import net.runelite.client.plugins.microbot.util.security.LoginLockout;
+import net.runelite.client.plugins.microbot.util.security.LoginLatch;
 import net.runelite.client.plugins.microbot.util.security.LoginManager;
 import net.runelite.client.plugins.microbot.util.world.Rs2WorldUtil;
 import net.runelite.client.ui.ClientUI;
@@ -65,6 +66,7 @@ public class BreakHandlerV2Script extends Script {
 
     // State tracking
     private int loginRetryCount = 0;
+    private boolean loginLatchLogged = false;
     private int safetyCheckAttempts = 0;
     private int preBreakWorld = -1;
     private ConfigProfile activeProfile;
@@ -104,7 +106,7 @@ public class BreakHandlerV2Script extends Script {
     private static final int MAX_SAFETY_CHECK_ATTEMPTS = 60;
     private static final int SAFETY_CHECK_DELAY_MS = 5000; // 5 seconds between checks
 
-    public static String version = "2.0.14";
+    public static String version = "2.0.15";
     private boolean restoredPauseNeedsPreparation;
     private final BreakHandlerTickGuard tickGuard = new BreakHandlerTickGuard();
 
@@ -548,6 +550,23 @@ public class BreakHandlerV2Script extends Script {
             return;
         }
 
+        // Skips the world selection while LoginManager would refuse anyway.
+        if (LoginLatch.get(activeProfile.getName()).isPresent()) {
+            if (!loginLatchLogged) {
+                log.info("[BreakHandlerV2] Automatic logins are stopped for this profile - fix the account, then press Load profile in the Microbot profile panel");
+                if (config.notifyOnLoginFail()) {
+                    sendDiscordNotification("Login Stopped",
+                        "Automatic logins are stopped for this profile. Fix the account, then press Load profile in the Microbot profile panel.");
+                }
+                loginLatchLogged = true;
+            }
+            return;
+        }
+        loginLatchLogged = false;
+        if (LoginManager.inputHeld() || LoginManager.isLoginAttemptActive()) {
+            return;
+        }
+
         // Select world based on configuration
         int targetWorld = selectWorld();
 
@@ -567,11 +586,14 @@ public class BreakHandlerV2Script extends Script {
             targetWorld
         );
 
+        LoginManager.Refusal refusal = loginInitiated ? null : LoginManager.lastRefusal();
         if (loginInitiated) {
             loginRetryCount++;
             loginAttemptTime = Instant.now();
             transitionToState(BreakHandlerV2State.LOGGING_IN);
-        } else {
+        } else if (refusal != LoginManager.Refusal.BUSY && refusal != LoginManager.Refusal.INPUT_HELD
+                && refusal != LoginManager.Refusal.THROTTLED && refusal != LoginManager.Refusal.LATCHED) {
+            // waiting for another login, the user or the throttle is not a failed attempt; a stop is logged on the next tick
             log.error("[BreakHandlerV2] Failed to initiate login");
             recordFailedLoginAttempt();
         }
@@ -1209,6 +1231,15 @@ public class BreakHandlerV2Script extends Script {
             return;
         }
 
+        if (Microbot.getPluginManager().isPluginAlwaysOn(pluginInstance)) {
+            log.warn("[BreakHandlerV2] {} is always on and can't be stopped during breaks, so it will keep running. "
+                            + "To pause your script on breaks, choose the script itself under Stop Plugin On Break.",
+                    PluginStopHelper.resolveDisplayName(normalizedSelection, Microbot.getPluginManager()));
+            pluginStopTriggered = true;
+            pluginRestartPending = false;
+            return;
+        }
+
         boolean wasEnabled = Microbot.isPluginEnabled(pluginInstance);
         boolean stopResult = Microbot.stopPlugin(pluginInstance);
         boolean nowEnabled = Microbot.isPluginEnabled(pluginInstance);
@@ -1420,6 +1451,7 @@ public class BreakHandlerV2Script extends Script {
         // Reset state
         BreakHandlerV2State.setState(BreakHandlerV2State.WAITING_FOR_BREAK);
         Microbot.pauseAllScripts.set(false);
+        loginLatchLogged = false; // singleton: the next run reports a latch again
 
         // Clear timers
         nextBreakTime = null;

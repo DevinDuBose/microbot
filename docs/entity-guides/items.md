@@ -360,8 +360,58 @@ Some walker rows have a middle category (`Max cape: Other Teleports: Hunter Guil
 
 **Where this applies:** `Rs2Inventory.wear` / `wield` and any new helper that equips by a fixed verb.
 
+## 26. Read the bank PIN pad before every digit, and limit how often a PIN is sent
+
+The pad collects three digits on the client and sends only the fourth. It reshuffles its buttons after every digit, writes their text about 100 ms late, leaves the button under the cursor with no text component (live 11-26: its label is absent, not hidden), and stays up showing "Submitting..." until the server answers. `Rs2Bank.handleBankPin` types the digit the pad asks for, presses again when a press missed, finds the button by component rather than by visible text (the unlabelled button when the other nine show every other digit), and reports success once the pad is gone and the game confirmed the PIN. A send counts until the game confirms it (the "correctly entered" message or the bank opening); an account gets at most 3 unconfirmed sends, whichever PIN was saved, 20 s apart, and a relog does not reset the count (`BankPinEntry`).
+
+**Why this matters:** looking a digit up by visible text missed it, and a wrong saved PIN was sent on every bank open, which locks the account's bank.
+
+**Defensive check:** Call `Rs2Bank.handleBankPin()`, never type into the pad directly. Run `Rs2BankPinTest`.
+
+## 27. Some gear has a different item id while worn
+
+Weight-reducing gear uses one id in the bank and inventory and another while worn: Graceful hood is 11850 / 11851 and Boots of lightness 88 / 89. A setup saved from worn gear stores the worn id. The id lookups in the bank find the bank row by name (section 4), so `withdrawOne(11851)` withdraws 11850, but `Rs2Inventory.hasItem(id)` and `get(id)` match the exact id and never see it. `Rs2Bank.withdrawAndEquip(int)`, `withdrawXAndEquip(int, int)` and `withdrawAllAndEquip(int)` now wait for and wear the id of the bank row they withdrew, and `Rs2InventorySetup.loadEquipment` and `wearEquipment` wear the held inventory copy that fills a non-fuzzy row (same id, or same name and not noted).
+
+**Why this matters:** the loader withdrew the hood and the boots, waited for the worn id, gave up, and left them in the inventory. On the next pass it found none in the bank and paused with "missing gear".
+
+**Defensive check:** Run `Rs2BankWithdrawAndEquipTest` and `InventorySetupMatchingTest`.
+
 ## Terminal supply stops need observed logout
 
 An owning script can set `withMissingSupplyHandler` on its Inventory Setup loader to keep its scheduled loop alive while `TerminalLogoutPrompt` closes the bank and requests logout. Do not show a blocking shortage notification or cancel that loop until `LOGGED_OUT` is observed. The default loader policy stays unchanged when no handler is supplied; ordinary breaks and world hops do not arm terminal Auto Login suppression.
 
 The observed terminal state is `LOGIN_SCREEN`; loading, hopping, connection loss and login transitions are not successful logout. A terminal prompt requests Auto Login suppression once across its retries so an explicit script/Auto Login restart is not repeatedly re-blocked by the old prompt.
+
+## 28. A freshly dropped ensouled head has a different id and the cache calls it untradeable
+
+Every ensouled head has two item ids. The drop version (cache name `arceuus_corpse_<x>_initial`, e.g. 13447) is `Tradeable: No` and has no GE price, but the game turns it into the tradeable version (13448) when it is traded or sold. `Rs2EnsouledHead` holds both ids; use `Rs2EnsouledHead.isDropId(id)` and `tradeableIdOf(id)` wherever tradeability or price is decided. `Rs2ItemModel`, `Rs2TileItemModel`, the ground-item price/loot filters and `Rs2LootEngine.addUntradables` already do.
+
+**Why this matters:** Loot-untradeables (including AIO Fighter's option) picked up heads, value-based looting priced them at 0 and `sellInventory` skipped them.
+
+**Defensive check:** Run `Rs2EnsouledHeadDropVersionTest`.
+
+## 29. Bank slot lock state lives in varbit 5422, not in widget actions
+
+The locked inventory slots are a bitmask in varbit `BANK_SIDE_SLOT_OVERVIEW` (5422): bit N is inventory slot N (0-27). It reads the same with the bank closed. Do not read "Unlock-slot" off the bank side panel widgets: the game hides those actions when `BANK_SIDE_SLOT_SHOWOP` is off, so locked and unlocked look alike. Use `Rs2Bank.getSlotLockState` / `getLockedSlots`.
+
+**Defensive check:** Run `Rs2BankSlotLockTest`.
+
+## 30. Read Grand Exchange offers once, on the client thread, and treat an unreadable array as busy
+
+`Client.getGrandExchangeOffers()` must be read on the client thread (`Rs2GrandExchange` takes one snapshot per call) and returns `null` right after login or a world hop, and an individual entry can be `null`. A null array or a timed-out read means "unknown", so a slot is not free; only a non-null `EMPTY` (or null) entry in a readable array is free. `CANCELLED_SELL` is a sell state like `SELLING` and `SOLD`, and an offer price can exceed `int`, so use the `long` getters and `getVarpLongValue`. An abort that races a fill leaves the slot `BOUGHT`/`SOLD`, not `CANCELLED_*`; collect it instead of treating it as cancelled.
+
+**Why this matters:** Reading offers off the client thread, or treating a missing array as an empty slot, made scripts place offers into busy slots, and a filled-before-abort offer kept its slot full until collected.
+
+**Where this applies:** `Rs2GrandExchange.isSlotAvailable`, `getAvailableSlot`, `getActiveOfferSlots`, `cancelSpecificOffers`, and any code reading `getGrandExchangeOffers()`.
+
+**Defensive check:** Run `Rs2GrandExchangeOfferStateTest`.
+
+## 31. Null-check each Grand Exchange child widget before reading it
+
+`Widget.getChildren()` can return a non-null array with `null` entries. Skip a null child before calling `getActions()` or any other getter on it. When clicking a remaining child, take `param0` from `getIndex()`, not from its position in a filtered list.
+
+**Why this matters:** One null entry in the offer details children made `GrandExchangeWidget.getCollectButtons` throw a `NullPointerException`, which aborted the whole collect.
+
+**Where this applies:** `GrandExchangeWidget.getCollectButtons` and any code looping over `getChildren()`.
+
+**Defensive check:** Run `GrandExchangeWidgetNullSlotTest` and `Rs2GrandExchangeCollectOfferTest`.

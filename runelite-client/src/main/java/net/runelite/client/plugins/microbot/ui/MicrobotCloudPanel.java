@@ -10,11 +10,14 @@ import java.awt.GridLayout;
 import java.awt.RenderingHints;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
+import java.util.function.Consumer;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 import javax.swing.Box;
+import javax.swing.BoxLayout;
 import javax.swing.Icon;
 import javax.swing.JButton;
+import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.Timer;
@@ -32,6 +35,20 @@ import net.runelite.client.util.LinkBrowser;
 public class MicrobotCloudPanel extends JPanel
 {
 	private static final String DASHBOARD = "https://dashboard.microbot.cloud";
+	static final String SHARING = "Your stats power your dashboard: progress, rewards and alerts.";
+	static final String SHARED_TOGGLE = "What's shared";
+	static final String SHARED_HIDE = "Hide what's shared";
+	static final String SHARED = "<b>Sent while this client is linked:</b>\n"
+		+ "\u2022 Character name, levels and XP gained\n"
+		+ "\u2022 World, position, HP, prayer and run energy\n"
+		+ "\u2022 Inventory, gear and what your script is doing\n"
+		+ "\u2022 Scripts you have installed, and script stop and error messages\n"
+		+ "\u2022 Screenshots when you ask for one on the dashboard (Allow dashboard screenshots)\n"
+		+ "\u2022 Rewards: scripts you start, quests and daily check-ins (turn off in Microbot Rewards)\n"
+		+ "\u2022 Input Recorder: mouse, game keys (never typed text), camera and menus, once Microbot gives you access (Upload my input)\n"
+		+ "<b>Sent linked or not, without your account name (unlinked: asks before a ban report):</b>\n"
+		+ "\u2022 Ban reports and hourly script run time (setting: Ban reports and script runtime)";
+	private static final int TEXT_WIDTH = 170;
 	private static final Icon EXPAND_ICON = new ArrowIcon(false);
 	private static final Icon RETRACT_ICON = new ArrowIcon(true);
 
@@ -39,11 +56,17 @@ public class MicrobotCloudPanel extends JPanel
 	private final JLabel title = new JLabel("Microbot Cloud");
 	private final JLabel newBadge = newChip();
 	private final JPanel body = new JPanel(new GridLayout(0, 1, 0, 4));
+	private final JPanel content = new JPanel(new BorderLayout(0, 4));
+	private final JPanel rewardsSlot = new JPanel(new BorderLayout());
 	private final JLabel alertStatus = new JLabel();
 	private final JButton alertAction = new JButton();
+	private final JLabel sharingNote = wrapped(SHARING);
+	private final JLabel sharedToggle = new JLabel(SHARED_TOGGLE);
+	private final JLabel sharedText = wrapped(SHARED);
 	private final Timer refresher = new Timer(1000, e -> refresh());
 	private BotAlertStatus shown;
 	private Runnable onUsed = () -> { };
+	private Consumer<Boolean> onCollapseToggled = collapsed -> { };
 
 	@Inject
 	MicrobotCloudPanel(DeviceLinkFlow deviceLinkFlow)
@@ -62,7 +85,9 @@ public class MicrobotCloudPanel extends JPanel
 			@Override
 			public void mouseClicked(MouseEvent e)
 			{
-				applyCollapsed(body.isVisible());
+				boolean collapsed = content.isVisible();
+				applyCollapsed(collapsed);
+				onCollapseToggled.accept(collapsed);
 				onUsed.run();
 			}
 		});
@@ -114,10 +139,68 @@ public class MicrobotCloudPanel extends JPanel
 			onUsed.run();
 		});
 		body.add(dashboard);
-		add(body, BorderLayout.CENTER);
+		rewardsSlot.setBorder(new EmptyBorder(4, 0, 0, 0));
+		rewardsSlot.setVisible(false);
+		content.add(rewardsSlot, BorderLayout.NORTH);
+		content.add(body, BorderLayout.CENTER);
+		content.add(sharingPanel(), BorderLayout.SOUTH);
+		add(content, BorderLayout.CENTER);
 
 		applyCollapsed(false);
 		refresh();
+	}
+
+	private JPanel sharingPanel()
+	{
+		JPanel sharing = new JPanel();
+		sharing.setLayout(new BoxLayout(sharing, BoxLayout.Y_AXIS));
+		sharing.setBorder(new EmptyBorder(2, 0, 0, 0));
+		sharedToggle.setFont(PanelFonts.small());
+		sharedToggle.setForeground(ColorScheme.BRAND_ORANGE);
+		sharedToggle.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+		sharedToggle.setToolTipText(html(SHARED, 220));
+		sharedToggle.setBorder(new EmptyBorder(2, 0, 2, 0));
+		sharedToggle.addMouseListener(new MouseAdapter()
+		{
+			@Override
+			public void mouseClicked(MouseEvent e)
+			{
+				toggleShared();
+			}
+		});
+		sharedText.setVisible(false);
+		for (JComponent part : new JComponent[]{sharingNote, sharedToggle, sharedText})
+		{
+			part.setAlignmentX(Component.LEFT_ALIGNMENT);
+			sharing.add(part);
+		}
+		return sharing;
+	}
+
+	private static JLabel wrapped(String text)
+	{
+		JLabel label = new JLabel(html(text, TEXT_WIDTH));
+		label.setFont(PanelFonts.small());
+		label.setForeground(ColorScheme.LIGHT_GRAY_COLOR);
+		return label;
+	}
+
+	static String html(String text, int width)
+	{
+		return "<html><body style='width:" + width + "px'>" + text.replace("'", "&#39;").replace("\n", "<br>") + "</body></html>";
+	}
+
+	void toggleShared()
+	{
+		sharedText.setVisible(!sharedText.isVisible());
+		sharedToggle.setText(sharedText.isVisible() ? SHARED_HIDE : SHARED_TOGGLE);
+		revalidate();
+		repaint();
+	}
+
+	boolean isSharedListVisible()
+	{
+		return sharedText.isVisible();
 	}
 
 	public void setActive(boolean active)
@@ -160,9 +243,36 @@ public class MicrobotCloudPanel extends JPanel
 		return newBadge.isVisible();
 	}
 
+	public void setRewards(JComponent section)
+	{
+		rewardsSlot.removeAll();
+		if (section != null)
+		{
+			rewardsSlot.add(section, BorderLayout.CENTER);
+		}
+		rewardsSlot.setVisible(section != null);
+		revalidate();
+		repaint();
+	}
+
 	void onUsed(Runnable listener)
 	{
 		onUsed = listener == null ? () -> { } : listener;
+	}
+
+	void onCollapseToggled(Consumer<Boolean> listener)
+	{
+		onCollapseToggled = listener == null ? collapsed -> { } : listener;
+	}
+
+	boolean isCollapsed()
+	{
+		return !content.isVisible();
+	}
+
+	void collapse()
+	{
+		applyCollapsed(true);
 	}
 
 	void expand()
@@ -172,7 +282,7 @@ public class MicrobotCloudPanel extends JPanel
 
 	private void applyCollapsed(boolean collapsed)
 	{
-		body.setVisible(!collapsed);
+		content.setVisible(!collapsed);
 		title.setIcon(collapsed ? EXPAND_ICON : RETRACT_ICON);
 		title.setToolTipText(collapsed ? "Show Microbot Cloud" : "Minimize Microbot Cloud");
 		revalidate();

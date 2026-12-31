@@ -3,9 +3,25 @@
 Comparison of [Skretzo/shortest-path](https://github.com/Skretzo/shortest-path) (upstream) against the Microbot fork.
 Original baseline: `07fca57` ("Data fixes and minor cleanups (#400)"). **Everything below the "Re-baseline" section refers to that old baseline and is partly superseded — read the re-baseline first.**
 
-The maintained plan and ownership boundary are in `docs/walker-roadmap.md`. The machine-readable
-baseline is `scripts/shortest-path-upstream-baseline.json` and can be checked with
-`scripts/check-shortest-path-upstream.py`.
+`docs/walker-roadmap.md`, the machine-readable baselines and the `scripts/*shortest-path*` and
+`scripts/evaluate-walker-*` checkers that the sections below mention were removed in 8ea1785bbc, and
+the Agent Server has no `walker shadow` endpoint. Read those mentions as history, not as tools you can run.
+
+---
+
+## Collision map 2026-12-23 → upstream `ede6ea3a`
+
+- Imported upstream's `collision-map.zip` as of `7c7e410c` (2,726 → 2,751 regions). Only the map and the rows
+  below moved; the vendored planner pin and the rest of the transport data are still at `ff8e961b32`.
+- Upstream's zip now has four bits per tile (it adds wall flags) and `sea/` and `sailing/` entries. Both
+  planners here read two bits per tile and region entries only, so never copy the zip in directly. Run
+  `scripts/import-collision-map.py <upstream collision-map.zip>`, which converts it.
+- Upstream closed doors that need a key, skill or quest and models them as transports. The 134 rows that cross
+  a newly closed edge were added to `transports.tsv` and `agility_shortcuts.tsv`. Upstream marks the Iceberg
+  and Edgeville Dungeon pipe landings as estimates.
+- Not imported: the two Elder Guard rows into King Awowogei's palace on Ape Atoll. They are NPC dialogue,
+  not an object click, and need a live check first. Until then the walker stops outside the palace.
+- When updating the map again, look for newly closed edges and bring their upstream rows along.
 
 ---
 

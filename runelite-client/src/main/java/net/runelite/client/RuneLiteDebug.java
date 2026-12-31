@@ -44,6 +44,7 @@ import net.runelite.client.plugins.PluginManager;
 import net.runelite.client.plugins.microbot.Microbot;
 import net.runelite.client.plugins.microbot.MicrobotClientLoader;
 import net.runelite.client.plugins.microbot.externalplugins.MicrobotPluginManager;
+import net.runelite.client.proxy.ProxyConfiguration;
 import net.runelite.client.proxy.ProxyChecker;
 import net.runelite.client.ui.ClientUI;
 import net.runelite.client.ui.FatalErrorDialog;
@@ -225,7 +226,7 @@ public class RuneLiteDebug {
         boolean startupFailed = false;
         try {
             final RuntimeConfigLoader runtimeConfigLoader = new RuntimeConfigLoader(okHttpClient);
-            final MicrobotClientLoader microbotClientLoader = new MicrobotClientLoader(okHttpClient, runtimeConfigLoader, (String) options.valueOf("jav_config"));
+            final MicrobotClientLoader microbotClientLoader = new MicrobotClientLoader(okHttpClient, runtimeConfigLoader, (String) options.valueOf("jav_config"), (String) options.valueOf("profile"));
 
             new Thread(() ->
             {
@@ -250,12 +251,12 @@ public class RuneLiteDebug {
 
             log.info("RuneLite {} (launcher version {}) starting up, args: {}",
                     RuneLiteProperties.getVersion(), MoreObjects.firstNonNull(RuneLiteProperties.getLauncherVersion(), "unknown"),
-                    args.length == 0 ? "none" : String.join(" ", args));
+                    args.length == 0 ? "none" : ProxyConfiguration.withoutLogins(Arrays.asList(args)));
 
             final RuntimeMXBean runtime = ManagementFactory.getRuntimeMXBean();
             // This includes arguments from _JAVA_OPTIONS, which are parsed after command line flags and applied to
             // the global VM args
-            log.info("Java VM arguments: {}", String.join(" ", runtime.getInputArguments()));
+            log.info("Java VM arguments: {}", ProxyConfiguration.withoutLogins(runtime.getInputArguments()));
 
             final long start = System.currentTimeMillis();
             injector = Guice.createInjector(new RuneLiteModule(

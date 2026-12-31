@@ -15,6 +15,8 @@ import net.runelite.client.events.ProfileChanged;
 import net.runelite.client.events.RuneScapeProfileChanged;
 import net.runelite.client.events.SessionClose;
 import net.runelite.client.events.SessionOpen;
+import net.runelite.client.plugins.microbot.Microbot;
+import net.runelite.client.plugins.microbot.util.bank.Rs2Bank;
 import net.runelite.client.plugins.microbot.util.security.Encryption;
 import net.runelite.client.plugins.microbot.util.security.JagexCredentials;
 import net.runelite.client.plugins.microbot.util.security.LoginManager;
@@ -49,10 +51,17 @@ import java.nio.file.StandardCopyOption;
 import java.util.List;
 import java.util.*;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
+import java.util.function.LongSupplier;
 
 @Slf4j
 public class MicrobotProfilePanel extends MicrobotPluginPanel {
     final int MAX_PROFILES = 100;
+    private static final long LOGIN_INPUT_WAIT_MS = 10_000;
+    // The clock the Load button's input wait reads; tests replace it.
+    @com.google.common.annotations.VisibleForTesting
+    static LongSupplier clock = System::currentTimeMillis;
     private static final Color CARD_BACKGROUND = ClientTheme.classicOr(new Color(40, 40, 40), ColorScheme.DARKER_GRAY_COLOR);
     private static final Color CARD_HOVER = ClientTheme.classicOr(new Color(50, 50, 50), ColorScheme.DARKER_GRAY_HOVER_COLOR);
     private static final Color ACCENT_COLOR = ClientTheme.classicOr(new Color(255, 140, 0), ColorScheme.BRAND_ORANGE);
@@ -64,6 +73,7 @@ public class MicrobotProfilePanel extends MicrobotPluginPanel {
     private static final Color LOAD_TEXT_COLOR = ClientTheme.classicOr(new Color(30, 30, 30), ColorScheme.DARK_GRAY_COLOR);
     private static final Border VIEW_FIELD_BORDER = new EmptyBorder(3, 0, 3, 0);
     private static final Border EDIT_FIELD_BORDER = new CompoundBorder(new LineBorder(ClientTheme.classicOr(new Color(90, 90, 90), ColorScheme.MEDIUM_GRAY_COLOR), 1), new EmptyBorder(2, 6, 2, 6));
+    private static final Border BAD_FIELD_BORDER = new CompoundBorder(new LineBorder(ColorScheme.PROGRESS_ERROR_COLOR, 1), new EmptyBorder(2, 6, 2, 6));
 
     private static final ImageIcon ADD_ICON = new ImageIcon(ImageUtil.loadImageResource(ScreenMarkerPlugin.class, "add_icon.png"));
     private static final ImageIcon DELETE_ICON = new ImageIcon(ImageUtil.loadImageResource(MicrobotProfilePanel.class, "mdi_delete.png"));
@@ -398,10 +408,11 @@ public class MicrobotProfilePanel extends MicrobotPluginPanel {
     }
 
     private void switchToProfile(long id) {
-        switchToProfile(id, false);
+        switchToProfile(id, 0);
     }
 
-    private void switchToProfile(long id, boolean loginAfterSwitch) {
+    // loginDeadline 0 switches without a login.
+    private void switchToProfile(long id, long loginDeadline) {
         ConfigProfile profile;
         try (ProfileManager.Lock lock = profileManager.lock()) {
             profile = lock.findProfile(id);
@@ -422,20 +433,79 @@ public class MicrobotProfilePanel extends MicrobotPluginPanel {
         executor.submit(() -> {
             configManager.switchProfile(selectedProfile);
 
-            if (loginAfterSwitch) {
-                initiateLogin();
+            if (loginDeadline != 0) {
+                initiateLogin(id, loginDeadline);
             }
         });
     }
 
-    private void initiateLogin() {
+    // The Load button. The profile and the input wait are fixed at the click, not when the shared executor gets to them.
+    void loadProfile(long id, boolean active) {
+        long deadline = clock.getAsLong() + LOGIN_INPUT_WAIT_MS;
+        if (active) {
+            initiateLogin(id, deadline);
+        } else {
+            switchToProfile(id, deadline);
+        }
+    }
+
+    private void initiateLogin(long requestedId, long deadline) {
+        // A Load that waits for free input logs in only the profile it was pressed for.
+        BooleanSupplier profileChanged = () -> {
+            ConfigProfile active = configManager.getProfile();
+            return active == null || active.getId() != requestedId;
+        };
         executor.submit(() -> {
-            try {
-                LoginManager.login();
-            } catch (Exception ex) {
-                log.error("Unable to login with active profile", ex);
+            // Pressing Load profile is the person asking, so a stopped profile may try again
+            ConfigProfile requested = configManager.getProfile();
+            if (requested == null || requested.getId() != requestedId) {
+                log.info("Login not started: the active profile changed");
+                return;
             }
+            LoginManager.clearLatch(requested.getName());
+            loginWhenInputFree(executor, profileChanged, LoginManager::inputHeld, () -> {
+                try {
+                    // LoginManager refuses (PROFILE_CHANGED) if another profile became active after the check above.
+                    if (LoginManager.login(requested, 0)) {
+                        return false;
+                    }
+                    LoginManager.Refusal refusal = LoginManager.lastRefusal();
+                    return refusal == LoginManager.Refusal.INPUT_HELD || refusal == LoginManager.Refusal.THROTTLED;
+                } catch (Exception ex) {
+                    log.error("Unable to login with active profile", ex);
+                    return false;
+                }
+            }, deadline);
         });
+    }
+
+    /**
+     * Moving the mouse from the game to this panel counts as human input for a moment, which holds logins,
+     * so check again every 200 ms (without blocking the shared executor) until it passes, then logs in.
+     * A login refused for held input (the mouse came back after the check) or throttled (a login was tried a moment ago) waits the same way.
+     * Input still held at {@code deadline} means scripts are paused or the mouse/keyboard is still in use.
+     * The wait ends without a login if the active profile changes.
+     */
+    static void loginWhenInputFree(ScheduledExecutorService scheduler, BooleanSupplier profileChanged, BooleanSupplier inputHeld,
+                                   BooleanSupplier loginRefusedForInput, long deadline) {
+        if (profileChanged.getAsBoolean()) {
+            log.info("Login not started: the active profile changed");
+            return;
+        }
+        boolean expired = clock.getAsLong() >= deadline;
+        // inputHeld first: login() picks and logs a world before LoginManager looks at input.
+        if (!expired && !inputHeld.getAsBoolean() && !loginRefusedForInput.getAsBoolean()) {
+            return;
+        }
+        if (expired && inputHeld.getAsBoolean()) {
+            Microbot.status = "Login waits while scripts are paused or you're using the mouse/keyboard - press Load profile again when free";
+            log.info("Login not started: scripts are paused or the mouse/keyboard is in use");
+        } else if (expired) {
+            Microbot.status = "Login not started: the mouse/keyboard or a recent login attempt held it for " + LOGIN_INPUT_WAIT_MS / 1000 + " s - press Load profile again";
+            log.info("Login not started: the wait for free input ran out");
+        } else {
+            scheduler.schedule(() -> loginWhenInputFree(scheduler, profileChanged, inputHeld, loginRefusedForInput, deadline), 200, TimeUnit.MILLISECONDS);
+        }
     }
 
     private void setRsProfileDefaultProfile(long id) {
@@ -521,6 +591,8 @@ public class MicrobotProfilePanel extends MicrobotPluginPanel {
         private final JLabel activeTag;
         private final JPasswordField password;
         private final JPasswordField bankPin;
+        private final JCheckBox removeBankPin;
+        private final JLabel bankPinError;
         private final JTextField discordWebhookUrl;
         private final JButton load;
         private final JButton delete;
@@ -628,7 +700,22 @@ public class MicrobotProfilePanel extends MicrobotPluginPanel {
                 detailsPanel.add(createLabeledField("Password", password), gbc);
             }
             gbc.gridy++;
-            detailsPanel.add(createLabeledField("Bank PIN", bankPin), gbc);
+            removeBankPin = new JCheckBox("Remove");
+            removeBankPin.setOpaque(false);
+            removeBankPin.setFont(new Font("Roboto", Font.PLAIN, 11));
+            removeBankPin.setForeground(TEXT_COLOR);
+            removeBankPin.setToolTipText("Delete the saved bank PIN when you save. Microbot will then ask you to enter the PIN by hand at the bank.");
+            removeBankPin.setVisible(false);
+            removeBankPin.addActionListener(ev -> bankPin.setEnabled(!removeBankPin.isSelected()));
+            JPanel bankPinRow = createLabeledField("Bank PIN", bankPin);
+            bankPinRow.add(removeBankPin, BorderLayout.EAST);
+            detailsPanel.add(bankPinRow, gbc);
+            gbc.gridy++;
+            bankPinError = new JLabel("<html><body style='width:150px'>" + BANK_PIN_ERROR + "</body></html>"); // a set width so it wraps in the sidebar
+            bankPinError.setFont(new Font("Roboto", Font.PLAIN, 11));
+            bankPinError.setForeground(ColorScheme.PROGRESS_ERROR_COLOR);
+            bankPinError.setVisible(false);
+            detailsPanel.add(bankPinError, gbc);
             gbc.gridy++;
             detailsPanel.add(createLabeledField("Webhook", discordWebhookUrl), gbc);
             showValues();
@@ -657,11 +744,7 @@ public class MicrobotProfilePanel extends MicrobotPluginPanel {
             load.setBorder(new EmptyBorder(6, 8, 6, 8));
             load.setCursor(new Cursor(Cursor.HAND_CURSOR));
             load.addActionListener(ev -> {
-                if (active) {
-                    initiateLogin();
-                } else {
-                    switchToProfile(profile.getId(), true);
-                }
+                loadProfile(profile.getId(), active);
             });
             gbc.gridy++;
             gbc.insets = new Insets(8, 0, 0, 0);
@@ -974,12 +1057,15 @@ public class MicrobotProfilePanel extends MicrobotPluginPanel {
         }
 
         void setExpanded(boolean expanded) {
+            if (editing) {
+                stopEditing(true);
+                if (editing && !expanded) {
+                    return; // the bank PIN is not valid: stay open so its error and the unsaved edits stay in sight
+                }
+            }
             this.expanded = expanded;
             detailsPanel.setVisible(expanded);
             buttonPanel.setVisible(expanded);
-            if (editing) {
-                stopEditing(true);
-            }
             revalidate();
         }
 
@@ -997,6 +1083,8 @@ public class MicrobotProfilePanel extends MicrobotPluginPanel {
             password.setEchoChar(ECHO_CHAR);
             bankPin.setText("");
             bankPin.setEchoChar(ECHO_CHAR);
+            removeBankPin.setSelected(false);
+            removeBankPin.setVisible(!Strings.nullToEmpty(profile.getBankPin()).isBlank());
             discordWebhookUrl.setText(Strings.nullToEmpty(profile.getDiscordWebhookUrl()));
             name.requestFocusInWindow();
             name.selectAll();
@@ -1006,7 +1094,19 @@ public class MicrobotProfilePanel extends MicrobotPluginPanel {
             if (!editing) {
                 return;
             }
+            if (save && !removeBankPin.isSelected() && !canSaveBankPin(enteredBankPin())) {
+                edit.setSelected(true);
+                bankPin.setBorder(BAD_FIELD_BORDER);
+                bankPin.setToolTipText("Bank PIN must be exactly 4 digits (0-9). Leave it empty to keep the saved PIN.");
+                bankPinError.setVisible(true);
+                bankPin.requestFocusInWindow();
+                revalidate();
+                return;
+            }
             editing = false;
+            bankPinError.setVisible(false);
+            removeBankPin.setVisible(false);
+            bankPin.setToolTipText(null);
             edit.setSelected(false);
             for (JTextField field : editableFields()) {
                 field.setEditable(false);
@@ -1024,6 +1124,10 @@ public class MicrobotProfilePanel extends MicrobotPluginPanel {
             }
         }
 
+        private String enteredBankPin() {
+            return new String(bankPin.getPassword()).trim();
+        }
+
         private JTextField[] editableFields() {
             return new JTextField[]{name, password, bankPin, discordWebhookUrl};
         }
@@ -1034,8 +1138,10 @@ public class MicrobotProfilePanel extends MicrobotPluginPanel {
                 if (!newPassword.isEmpty()) {
                     configManager.setPassword(profile, Encryption.encrypt(newPassword));
                 }
-                String newBankPin = new String(bankPin.getPassword()).trim();
-                if (!newBankPin.isEmpty()) {
+                String newBankPin = enteredBankPin();
+                if (removeBankPin.isSelected()) {
+                    configManager.setBankPin(profile, null);
+                } else if (!newBankPin.isEmpty()) {
                     configManager.setBankPin(profile, Encryption.encrypt(newBankPin));
                 }
             } catch (Exception e) {
@@ -1049,6 +1155,12 @@ public class MicrobotProfilePanel extends MicrobotPluginPanel {
             // Renaming reloads the cards, which also shows the saved values
             renameProfile(profile.getId(), newName.isEmpty() ? profile.getName() : newName);
         }
+    }
+
+    static final String BANK_PIN_ERROR = "Bank PIN must be exactly 4 digits (0-9). Nothing was saved.";
+
+    static boolean canSaveBankPin(String entered) {
+        return entered.isEmpty() || Rs2Bank.isValidBankPin(entered);
     }
 
     static boolean isReadableFile(File file) {

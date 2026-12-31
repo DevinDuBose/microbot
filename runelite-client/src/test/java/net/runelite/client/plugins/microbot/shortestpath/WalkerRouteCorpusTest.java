@@ -2,6 +2,7 @@ package net.runelite.client.plugins.microbot.shortestpath;
 
 import net.runelite.api.Client;
 import net.runelite.api.Quest;
+import net.runelite.api.QuestState;
 import net.runelite.api.WorldType;
 import net.runelite.api.coords.WorldPoint;
 import net.runelite.api.gameval.ItemID;
@@ -948,7 +949,7 @@ public class WalkerRouteCorpusTest {
                     new WorldPoint(3572, 9706, 3), 20672, 20772}
     };
 
-    private static boolean isBarrowsDig(Transport transport) {
+    private static boolean isSpadeDig(Transport transport) {
         return TransportExecutionRegistry.executorFor(transport).orElse(null)
                 == TransportExecutionRegistry.Executor.BARROWS_DIG;
     }
@@ -974,7 +975,7 @@ public class WalkerRouteCorpusTest {
 
     @Test
     public void barrowsMoundsAndIndividualCryptExitsAreStaticallyRoutable() {
-        PathfinderConfig withSpade = configWith(transport -> unrestricted(transport) || isBarrowsDig(transport));
+        PathfinderConfig withSpade = configWith(transport -> unrestricted(transport) || isSpadeDig(transport));
         PathfinderConfig withoutSpecialRequirements = configWith(WalkerRouteCorpusTest::unrestricted);
 
         for (Object[] crypt : BARROWS_CRYPTS) {
@@ -1015,10 +1016,35 @@ public class WalkerRouteCorpusTest {
         WorldPoint surface = (WorldPoint) BARROWS_CRYPTS[0][0];
         WorldPoint tunnelChest = new WorldPoint(3551, 9695, 0);
         List<WorldPoint> attempted = route(
-                configWith(transport -> unrestricted(transport) || isBarrowsDig(transport)),
+                configWith(transport -> unrestricted(transport) || isSpadeDig(transport)),
                 surface, tunnelChest);
         assertFalse("a mound dig alone must not claim deterministic access to the randomized tunnel",
                 arrives(attempted, tunnelChest, 2));
+    }
+
+    private static final WorldPoint BRINE_RAT_CAVERN_DIG = new WorldPoint(2748, 3732, 0);
+    private static final WorldPoint BRINE_RAT_CAVERN_LANDING = new WorldPoint(2696, 10120, 0);
+    private static final WorldPoint BRINE_RATS = new WorldPoint(2705, 10133, 0);
+    private static final WorldPoint OLAF = new WorldPoint(2722, 3727, 0);
+
+    @Test
+    public void brineRatCavernIsEnteredByTheSpadeDigAndLeftByTheCaveExit() {
+        List<WorldPoint> blocked = route(configWith(WalkerRouteCorpusTest::unrestricted), OLAF, BRINE_RATS);
+        assertFalse("the cavern has no entry without the spade dig",
+                arrives(blocked, BRINE_RATS, 2));
+
+        List<WorldPoint> entering = route(
+                configWith(transport -> unrestricted(transport) || isSpadeDig(transport)),
+                OLAF, BRINE_RATS);
+        assertTrue("the spade dig must reach the brine rats", arrives(entering, BRINE_RATS, 2));
+        assertTrue("the cavern route must retain the exact spade executor edge",
+                usesExactTransport(entering, BRINE_RAT_CAVERN_DIG, BRINE_RAT_CAVERN_LANDING,
+                        TransportExecutionRegistry.Executor.BARROWS_DIG));
+
+        List<WorldPoint> leaving = route(configWith(WalkerRouteCorpusTest::unrestricted), BRINE_RATS, OLAF);
+        assertTrue("the cave exit must lead back to the surface", arrives(leaving, OLAF, 2));
+        assertTrue("the cavern must be left through the cave exit object",
+                usesTransportObject(leaving, 23158));
     }
 
     private static final WorldPoint GRAND_EXCHANGE = new WorldPoint(3166, 3487, 0);
@@ -1052,5 +1078,129 @@ public class WalkerRouteCorpusTest {
         assertTrue("surface to underground route cost " + surfaceToUnderground.getSelectedPathCost()
                         + " must not exceed the forward search cost " + forwardOnly.getSelectedPathCost(),
                 surfaceToUnderground.getSelectedPathCost() <= forwardOnly.getSelectedPathCost());
+    }
+
+    private static final int WITCHS_HOUSE_FRONT_DOOR = 2861;
+    private static final WorldPoint OUTSIDE_WITCHS_HOUSE = new WorldPoint(2898, 3473, 0);
+    private static final WorldPoint INSIDE_WITCHS_HOUSE = new WorldPoint(2903, 3473, 0);
+
+    @Test
+    public void witchsHouseFrontDoorRequiresTheQuestAndTheKeyToEnter() {
+        List<Transport> doors = allTransports.values().stream()
+                .flatMap(Set::stream)
+                .filter(t -> t.getObjectId() == WITCHS_HOUSE_FRONT_DOOR)
+                .collect(Collectors.toList());
+        assertEquals("both Witch's House front door rows must be loaded", 2, doors.size());
+
+        for (Transport door : doors) {
+            assertEquals("Witch's House front door not gated on the quest: " + door,
+                    QuestState.IN_PROGRESS, door.getQuests().get(Quest.WITCHS_HOUSE));
+            if (door.getOrigin().equals(new WorldPoint(2900, 3473, 0))) {
+                assertEquals("entering the Witch's House must need the door key: " + door,
+                        Collections.singleton(Collections.singleton(ItemID.WITCHES_DOORKEY)), door.getItemIdRequirements());
+            }
+        }
+    }
+
+    @Test
+    public void witchsHouseWithoutTheQuest_neverRoutesThroughTheFrontDoor() {
+        Pathfinder pathfinder = runPathfinder(configWith(WalkerRouteCorpusTest::unrestricted),
+                OUTSIDE_WITCHS_HOUSE, INSIDE_WITCHS_HOUSE);
+        assertFalse("an account without Witch's House must not be routed through the front door",
+                selectsTransportObject(pathfinder, WITCHS_HOUSE_FRONT_DOOR));
+        assertFalse("an account without Witch's House must not reach inside the house",
+                arrives(pathfinder.getPath(), INSIDE_WITCHS_HOUSE, 0));
+    }
+
+    @Test
+    public void witchsHouseWithTheQuestAndKey_entersThroughTheFrontDoor() {
+        Pathfinder pathfinder = runPathfinder(configWith(t -> unrestricted(t)
+                        || t.getObjectId() == WITCHS_HOUSE_FRONT_DOOR),
+                OUTSIDE_WITCHS_HOUSE, INSIDE_WITCHS_HOUSE);
+        assertTrue("a quester holding the key must reach inside the house",
+                arrives(pathfinder.getPath(), INSIDE_WITCHS_HOUSE, 0));
+        assertTrue("a quester holding the key must enter through the front door",
+                selectsTransportObject(pathfinder, WITCHS_HOUSE_FRONT_DOOR));
+    }
+
+    private static final int HEROES_GUILD_SOUTH_DOOR = 2624;
+    private static final int HEROES_GUILD_NORTH_DOOR = 2625;
+    private static final int HEROES_GUILD_BASEMENT_LADDER = 17374;
+    private static final WorldPoint OUTSIDE_HEROES_GUILD = new WorldPoint(2906, 3511, 0);
+    private static final WorldPoint INSIDE_HEROES_GUILD = new WorldPoint(2897, 3510, 0);
+    private static final WorldPoint HEROES_GUILD_BASEMENT = new WorldPoint(2893, 9907, 0);
+
+    private static boolean isHeroesGuildEntrance(Transport t) {
+        return t.getObjectId() == HEROES_GUILD_SOUTH_DOOR || t.getObjectId() == HEROES_GUILD_NORTH_DOOR;
+    }
+
+    @Test
+    public void heroesGuildEntranceAndBasementLadderRequireHeroesQuest() {
+        List<Transport> gated = allTransports.values().stream()
+                .flatMap(Set::stream)
+                .filter(t -> isHeroesGuildEntrance(t) || (t.getObjectId() == HEROES_GUILD_BASEMENT_LADDER
+                        && HEROES_GUILD_BASEMENT.equals(t.getDestination())))
+                .collect(Collectors.toList());
+        assertEquals("four Heroes' Guild door rows and the basement ladder must be loaded", 5, gated.size());
+
+        for (Transport transport : gated) {
+            assertEquals("Heroes' Guild transport not gated on Heroes' Quest: " + transport,
+                    QuestState.FINISHED, transport.getQuests().get(Quest.HEROES_QUEST));
+        }
+    }
+
+    @Test
+    public void heroesGuildWithoutTheQuest_neverEntersTheGuild() {
+        Pathfinder intoGuild = runPathfinder(configWith(WalkerRouteCorpusTest::unrestricted),
+                OUTSIDE_HEROES_GUILD, INSIDE_HEROES_GUILD);
+        assertFalse("an account without Heroes' Quest must not reach inside the guild",
+                arrives(intoGuild.getPath(), INSIDE_HEROES_GUILD, 0));
+        assertFalse("an account without Heroes' Quest must not step through the guild entrance",
+                visits(intoGuild.getPath(), new WorldPoint(2901, 3510, 0), 0)
+                        || visits(intoGuild.getPath(), new WorldPoint(2901, 3511, 0), 0));
+
+        Pathfinder intoBasement = runPathfinder(configWith(WalkerRouteCorpusTest::unrestricted),
+                OUTSIDE_HEROES_GUILD, HEROES_GUILD_BASEMENT);
+        assertFalse("an account without Heroes' Quest must not climb into the guild basement",
+                selectsTransportObject(intoBasement, HEROES_GUILD_BASEMENT_LADDER));
+    }
+
+    @Test
+    public void heroesGuildWithTheQuest_entersThroughTheEntranceDoor() {
+        Pathfinder pathfinder = runPathfinder(configWith(t -> unrestricted(t)
+                        || isHeroesGuildEntrance(t)),
+                OUTSIDE_HEROES_GUILD, INSIDE_HEROES_GUILD);
+        assertTrue("a Heroes' Quest finisher must reach inside the guild",
+                arrives(pathfinder.getPath(), INSIDE_HEROES_GUILD, 0));
+        assertTrue("a Heroes' Quest finisher must enter through the guild entrance door",
+                selectsTransport(pathfinder, WalkerRouteCorpusTest::isHeroesGuildEntrance));
+    }
+
+    // ---- Doors the collision map keeps shut -------------------------------------------------------
+
+    /**
+     * The 2026-12-23 map closed doors that need a skill, quest or key, so each one only opens through
+     * its transport row. Importing a map without those rows would cut off the rooms behind them.
+     */
+    @Test
+    public void doorsClosedByTheCollisionMapAreCrossedByTheirTransport() {
+        assertCrossesOnlyByTransport("Ardougne Sewers gate",
+                new WorldPoint(2655, 9714, 0), new WorldPoint(2656, 9714, 0), 11722);
+        assertCrossesOnlyByTransport("Chaos Druid Tower door",
+                new WorldPoint(2565, 3356, 0), new WorldPoint(2564, 3356, 0), 11723);
+        assertCrossesOnlyByTransport("Zanaris magic door",
+                new WorldPoint(2466, 4434, 0), new WorldPoint(2466, 4433, 0), 12045);
+        assertCrossesOnlyByTransport("Burgh de Rott broken fence",
+                new WorldPoint(3538, 3260, 0), new WorldPoint(3538, 3262, 0), 18411);
+    }
+
+    private static void assertCrossesOnlyByTransport(String name, WorldPoint from, WorldPoint to, int objectId) {
+        for (WorldPoint start : new WorldPoint[]{from, to}) {
+            WorldPoint end = start.equals(from) ? to : from;
+            Pathfinder open = runPathfinder(configWith(t -> t.getObjectId() == objectId), start, end);
+            assertTrue(name + " must be crossable from " + start, arrives(open.getPath(), end, 0));
+            assertTrue(name + " must be crossed by its transport from " + start,
+                    selectsTransport(open, t -> t.getObjectId() == objectId));
+        }
     }
 }

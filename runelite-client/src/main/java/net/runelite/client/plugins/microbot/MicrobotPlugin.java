@@ -51,6 +51,7 @@ import net.runelite.client.plugins.microbot.util.overlay.GembagOverlay;
 import net.runelite.client.plugins.microbot.util.player.Rs2Player;
 import net.runelite.client.plugins.microbot.util.reflection.Rs2Reflection;
 import net.runelite.client.plugins.microbot.util.walker.Rs2Walker;
+import net.runelite.client.plugins.microbot.util.walker.recovery.CantReachTargetRecovery;
 import net.runelite.client.plugins.microbot.util.leaguetransport.Rs2LeaguesTransport;
 import net.runelite.client.plugins.microbot.util.leaguetransport.SeasonalTransportHandlers;
 import net.runelite.client.plugins.microbot.api.boat.Rs2BoatCache;
@@ -58,6 +59,7 @@ import net.runelite.client.plugins.microbot.util.shop.Rs2Shop;
 import net.runelite.client.plugins.microbot.util.tabs.Rs2Tab;
 import net.runelite.client.plugins.microbot.util.widget.Rs2Widget;
 import net.runelite.client.plugins.microbot.util.security.HopBudget;
+import net.runelite.client.plugins.microbot.util.security.LoginFinisher;
 import net.runelite.client.plugins.microbot.util.security.LoginManager;
 import net.runelite.client.plugins.microbot.util.security.MembershipRecorder;
 import net.runelite.client.ui.ClientToolbar;
@@ -454,6 +456,7 @@ public class MicrobotPlugin extends Plugin
 	@Subscribe
 	public void onGameStateChanged(GameStateChanged gameStateChanged)
 	{
+	   LoginManager.onGameStateEvent(gameStateChanged.getGameState());
 	   if (isLoginServerRequest(LoginManager.getLastKnownGameState(), gameStateChanged.getGameState()))
 	   {
 		   executor.execute(() -> HopBudget.getInstance().recordHop());
@@ -494,10 +497,22 @@ public class MicrobotPlugin extends Plugin
 		   // Clear all cache states when logging out through Rs2CacheManager
 		   //Rs2CacheManager.emptyCacheState(); // should not be nessary here, handled in ClientShutdown event,
 		   // and we also handle correct cache loading in onRuneScapeProfileChanged event
-		   LoginManager.markLoggedOut();
+		   LoginManager.markLoggedOut(gameStateChanged.getGameState(), executor);
 		   Microbot.setLastKnownRegions(null);
 		   Rs2LeaguesTransport.onLogout();
+		   CantReachTargetRecovery.reset();
 	   }
+	   if (gameStateChanged.getGameState() == GameState.LOGIN_SCREEN_AUTHENTICATOR)
+	   {
+		   // The authenticator screen answers a submitted login.
+		   LoginManager.markLoggedOut(GameState.LOGIN_SCREEN_AUTHENTICATOR, executor);
+	   }
+	   if (gameStateChanged.getGameState() == GameState.LOGIN_SCREEN)
+	   {
+		   Rs2Bank.onLoginScreen();
+	   }
+	   LoginFinisher.onGameState(gameStateChanged.getGameState(), LoginManager.getLastKnownGameState(),
+		   microbotConfig.dismissWelcomeAfterManualLogin());
 	   // update last known game state to track login/logout transitions
 	   LoginManager.setLastKnownGameState(gameStateChanged.getGameState());
 	}
@@ -621,6 +636,7 @@ public class MicrobotPlugin extends Plugin
 		Microbot.getPouchScript().onMenuOptionClicked(event);
 		Rs2Gembag.onMenuOptionClicked(event);
 		Microbot.targetMenu = null;
+		CantReachTargetRecovery.menuClicked(event.getMenuAction(), event.getId());
 		if (microbotConfig.enableMenuEntryLogging()) log.info(event.getMenuEntry().toString());
 	}
 
@@ -632,7 +648,7 @@ public class MicrobotPlugin extends Plugin
 			String msg = event.getMessage();
 			if (msg != null && msg.equalsIgnoreCase("I can't reach that!"))
 			{
-				Microbot.cantReachTarget = true;
+				CantReachTargetRecovery.cantReach();
 			}
 		}
 		if (event.getType() == ChatMessageType.GAMEMESSAGE)
@@ -647,6 +663,7 @@ public class MicrobotPlugin extends Plugin
 			if (msg != null)
 			{
 				Rs2LeaguesTransport.onLockedRegionGameMessage(msg);
+				Rs2Bank.onGameMessage(msg);
 			}
 		}
 		Microbot.getPouchScript().onChatMessage(event);
@@ -782,6 +799,11 @@ public class MicrobotPlugin extends Plugin
 			{
 				Rs2Player.updateCombatTime();
 			}
+			// Tick stamp only for hitsplats taken by the player, like IdleNotifierPlugin
+			if (event.getHitsplat().isMine())
+			{
+				Rs2Player.recordCombatTick(Microbot.getClient().getTickCount());
+			}
 		}
 
 		// Case 2: Hitsplat is applied to another player (indicates you are attacking another player)
@@ -841,6 +863,13 @@ public class MicrobotPlugin extends Plugin
 		}
 
 		membershipRecorder.onGameTick(Microbot.getClient(), configManager, executor);
+		LoginFinisher.onGameTick(Microbot.getClient());
+	}
+
+	@Subscribe
+	public void onClientTick(ClientTick event)
+	{
+		LoginFinisher.onClientTick(Microbot.getClient());
 	}
 
 	@Subscribe(priority = 100)

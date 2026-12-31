@@ -20,7 +20,7 @@ final class DashboardGameState
 	{
 	}
 
-	static JsonObject capture(Client client, ItemManager itemManager, XpTracker xpTracker)
+	static JsonObject capture(Client client, ItemManager itemManager, XpTracker xpTracker, QuestCounter questCounter)
 	{
 		JsonObject state = new JsonObject();
 		GameState gameState = client.getGameState();
@@ -57,7 +57,9 @@ final class DashboardGameState
 
 		state.add("skills", skills(client, xpTracker));
 		state.addProperty("account", xpTracker.account());
-		state.add("inventory", inventory(client, itemManager));
+		state.addProperty("questsCompleted", questCounter.completed(client, System.currentTimeMillis()));
+		state.add("inventory", items(client.getItemContainer(InventoryID.INV), itemManager, false));
+		state.add("equipment", items(client.getItemContainer(InventoryID.WORN), itemManager, true));
 		return state;
 	}
 
@@ -79,16 +81,17 @@ final class DashboardGameState
 		return skills;
 	}
 
-	private static JsonArray inventory(Client client, ItemManager itemManager)
+	private static JsonArray items(ItemContainer container, ItemManager itemManager, boolean withSlot)
 	{
 		JsonArray items = new JsonArray();
-		ItemContainer container = client.getItemContainer(InventoryID.INV);
 		if (container == null)
 		{
 			return items;
 		}
-		for (Item item : container.getItems())
+		Item[] slots = container.getItems();
+		for (int slot = 0; slot < slots.length; slot++)
 		{
+			Item item = slots[slot];
 			if (item.getId() <= 0 || item.getQuantity() <= 0)
 			{
 				continue;
@@ -97,6 +100,10 @@ final class DashboardGameState
 			entry.addProperty("id", item.getId());
 			entry.addProperty("name", itemManager.getItemComposition(item.getId()).getName());
 			entry.addProperty("quantity", item.getQuantity());
+			if (withSlot)
+			{
+				entry.addProperty("slot", slot);
+			}
 			items.add(entry);
 		}
 		return items;

@@ -27,6 +27,7 @@ package net.runelite.client.ui;
 
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.client.plugins.microbot.RandomFactClient;
+import net.runelite.client.plugins.microbot.util.misc.ChristmasSeason;
 import net.runelite.client.plugins.microbot.util.misc.HalloweenSeason;
 import net.runelite.client.ui.laf.RuneLiteLAF;
 import net.runelite.client.util.ImageUtil;
@@ -76,6 +77,7 @@ public class SplashScreen extends JFrame implements ActionListener {
     private JScrollPane errorScroll;
     private final Timer timer;
     private boolean showingError;
+    private SnowOverlay snow;
 
     private volatile double overallProgress = 0;
     private volatile String actionText = "Loading";
@@ -166,7 +168,8 @@ public class SplashScreen extends JFrame implements ActionListener {
 
     private SplashScreen() {
         BufferedImage logo = ImageUtil.loadImageResource(SplashScreen.class,
-            HalloweenSeason.isActive() ? "microbot_splash_halloween.png" : "microbot_splash.png");
+            HalloweenSeason.isActive() ? "microbot_splash_halloween.png"
+                : ChristmasSeason.isActive() ? "microbot_splash_christmas.png" : "microbot_splash.png");
 
         setTitle("RuneLite");
         setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
@@ -175,7 +178,8 @@ public class SplashScreen extends JFrame implements ActionListener {
 
         // Rounded window
         getRootPane().setBorder(BorderFactory.createLineBorder(ClientTheme.classicOr(new Color(35, 35, 35), ColorScheme.BORDER_COLOR)));
-        setBackground(new Color(0, 0, 0, 0)); // allow shaping
+        // The shape clips the corners. A translucent frame can flash clear between snow repaints.
+        setBackground(ColorScheme.DARKER_GRAY_COLOR);
         addComponentListener(new java.awt.event.ComponentAdapter() {
             @Override
             public void componentResized(java.awt.event.ComponentEvent e) {
@@ -212,6 +216,11 @@ public class SplashScreen extends JFrame implements ActionListener {
         JLabel logoLabel = new JLabel(new ImageIcon(logo));
         logoLabel.setHorizontalAlignment(SwingConstants.CENTER);
         installDragHandler(logoLabel);
+        if (ChristmasSeason.isActive() && !HalloweenSeason.isActive()) {
+            snow = new SnowOverlay(logo, logoLabel, progress);
+            setGlassPane(snow);
+            snow.setVisible(true); // setGlassPane hides the new pane
+        }
         gc.gridy++;
         gc.insets = new Insets(0, 0, PAD, 0);
         root.add(logoLabel, gc);
@@ -385,6 +394,9 @@ public class SplashScreen extends JFrame implements ActionListener {
         timer.start();
 
         setVisible(true);
+        if (snow != null) {
+            snow.start();
+        }
 
         scheduledRandomFactExecutorService = Executors.newSingleThreadScheduledExecutor();
         scheduledRandomFactFuture = scheduledRandomFactExecutorService.scheduleAtFixedRate(
@@ -396,9 +408,14 @@ public class SplashScreen extends JFrame implements ActionListener {
 
     @Override
     public void actionPerformed(ActionEvent e) {
-        action.setText(actionText);
-        subAction.setText(subActionText);
-        progress.setMaximum(1000);
+        String title = actionText;
+        String subtitle = java.util.Objects.toString(subActionText, "");
+        if (!action.getText().equals(title)) {
+            action.setText(title);
+        }
+        if (!subAction.getText().equals(subtitle)) {
+            subAction.setText(subtitle);
+        }
         progress.setValue((int) (overallProgress * 1000));
 
         String progressText = this.progressText;
@@ -439,6 +456,9 @@ public class SplashScreen extends JFrame implements ActionListener {
             if (INSTANCE == null) return;
 
             INSTANCE.timer.stop();
+            if (INSTANCE.snow != null) {
+                INSTANCE.snow.stop();
+            }
             if (scheduledRandomFactFuture != null) {
                 scheduledRandomFactFuture.cancel(true);
             }

@@ -37,9 +37,15 @@ public class LoginHandlerTest {
 	private static HttpServer server;
 	private static int port;
 	private static Client mockClient;
+	private static Object previousClientThread;
+	private static net.runelite.client.callback.ClientThread clientThread;
 
 	@BeforeClass
-	public static void startServer() throws IOException {
+	public static void startServer() throws Exception {
+		// The handler reads game state through the client thread; run those reads inline, whatever an earlier test left in Microbot.
+		clientThread = mock(net.runelite.client.callback.ClientThread.class);
+		runClientThreadInline();
+		previousClientThread = swapClientThread(clientThread);
 		mockClient = mock(Client.class);
 		when(mockClient.getGameState()).thenReturn(GameState.LOGIN_SCREEN);
 		when(mockClient.getWorld()).thenReturn(360);
@@ -55,15 +61,45 @@ public class LoginHandlerTest {
 	}
 
 	@AfterClass
-	public static void stopServer() {
+	public static void stopServer() throws Exception {
 		if (server != null) {
 			server.stop(0);
 		}
+		swapClientThread(previousClientThread);
 	}
 
 	// ==========================================
 	// GET /login - Status
 	// ==========================================
+
+	private static void runClientThreadInline() {
+		org.mockito.Mockito.doAnswer(call -> java.util.Optional.ofNullable(((java.util.concurrent.Callable<?>) call.getArgument(0)).call()))
+			.when(clientThread).runOnClientThreadOptional(org.mockito.ArgumentMatchers.any());
+	}
+
+	@Test
+	public void testGetStatusReadsGameStateOnTheClientThread() throws IOException {
+		// The client thread cannot answer: nothing may be read from the client directly instead.
+		org.mockito.Mockito.doReturn(java.util.Optional.empty())
+			.when(clientThread).runOnClientThreadOptional(org.mockito.ArgumentMatchers.any());
+		try {
+			Response resp = get("/login");
+			assertEquals(200, resp.code);
+			assertEquals("UNKNOWN", resp.body.get("gameState"));
+			assertEquals(false, resp.body.get("loggedIn"));
+			assertEquals(-1.0, resp.body.get("currentWorld"));
+		} finally {
+			runClientThreadInline();
+		}
+	}
+
+	private static Object swapClientThread(Object value) throws Exception {
+		java.lang.reflect.Field field = net.runelite.client.plugins.microbot.Microbot.class.getDeclaredField("clientThread");
+		field.setAccessible(true);
+		Object previous = field.get(null);
+		field.set(null, value);
+		return previous;
+	}
 
 	@Test
 	public void testGetStatusReturnsGameState() throws IOException {
@@ -139,7 +175,7 @@ public class LoginHandlerTest {
 
 		Response resp = get("/login");
 		assertEquals(200, resp.code);
-		assertEquals("Invalid credentials", resp.body.get("loginError"));
+		assertEquals("Authenticator code needed", resp.body.get("loginError"));
 	}
 
 	@Test
@@ -322,11 +358,11 @@ public class LoginHandlerTest {
 
 		when(mockClient.getLoginIndex()).thenReturn(4);
 		Response invalidCreds = get("/login");
-		assertEquals("Invalid credentials", invalidCreds.body.get("loginError"));
+		assertEquals("Authenticator code needed", invalidCreds.body.get("loginError"));
 
 		when(mockClient.getLoginIndex()).thenReturn(3);
 		Response authFail = get("/login");
-		assertEquals("Authentication failed - invalid credentials", authFail.body.get("loginError"));
+		assertEquals("Wrong username or password", authFail.body.get("loginError"));
 
 		when(mockClient.getLoginIndex()).thenReturn(24);
 		Response disconnected = get("/login");

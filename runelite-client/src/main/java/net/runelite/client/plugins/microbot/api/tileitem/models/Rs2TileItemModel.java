@@ -1,5 +1,6 @@
 package net.runelite.client.plugins.microbot.api.tileitem.models;
 
+import net.runelite.client.plugins.microbot.util.item.Rs2EnsouledHead;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.*;
@@ -186,7 +187,7 @@ public class Rs2TileItemModel implements TileItem, IEntity {
     public boolean isTradeable()  {
         return Microbot.getClientThread().invoke((Supplier<Boolean>) () -> {
             ItemComposition itemComposition = Microbot.getClient().getItemDefinition(tileItem.getId());
-            return itemComposition.isTradeable();
+            return itemComposition.isTradeable() || Rs2EnsouledHead.isDropId(itemComposition.getId());
         });
     }
 
@@ -200,7 +201,7 @@ public class Rs2TileItemModel implements TileItem, IEntity {
     public long getTotalValue() {
         return Microbot.getClientThread().invoke(() -> {
             ItemComposition itemComposition = Microbot.getClient().getItemDefinition(tileItem.getId());
-            long price = Microbot.getItemManager().getItemPrice(itemComposition.getId());
+            long price = Microbot.getItemManager().getItemPrice(Rs2EnsouledHead.tradeableIdOf(itemComposition.getId()));
             return price * tileItem.getQuantity();
         });
     }
@@ -266,10 +267,12 @@ public class Rs2TileItemModel implements TileItem, IEntity {
                 }
             }
 
-            if (index == -1) return false;
+            boolean widgetSelected = !pickup && Microbot.getClientThread().runOnClientThreadOptional(
+                    () -> Microbot.getClient().isWidgetSelected()).orElse(false);
 
-            if (!pickup && Microbot.getClientThread().runOnClientThreadOptional(
-                    () -> Microbot.getClient().isWidgetSelected()).orElse(false)) {
+            if (index == -1 && (!widgetSelected || action.isEmpty())) return false;
+
+            if (widgetSelected) {
                 menuAction = MenuAction.WIDGET_TARGET_ON_GROUND_ITEM;
             } else {
                 menuAction = groundItemMenuAction(index);

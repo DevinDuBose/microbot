@@ -18,6 +18,7 @@ import lombok.extern.slf4j.Slf4j;
 import net.runelite.client.plugins.microbot.util.antiban.enums.Activity;
 import net.runelite.client.plugins.microbot.util.antiban.enums.ActivityIntensity;
 import net.runelite.client.plugins.microbot.util.antiban.enums.CombatSkills;
+import net.runelite.client.plugins.microbot.util.antiban.enums.PlayStyle;
 import net.runelite.client.plugins.microbot.util.antiban.ui.MasterPanel;
 import net.runelite.client.plugins.microbot.util.player.Rs2Player;
 import net.runelite.client.ui.ClientToolbar;
@@ -89,7 +90,7 @@ public class AntibanPlugin extends Plugin {
     private static final int IDLE_TIMEOUT = 1;
     public static int ticksSinceLogin;
     private static Instant lastCookingAction = Instant.MIN;
-    private static Instant lastMiningAction = Instant.MIN;
+    static Instant lastMiningAction = Instant.MIN;
     private static int idleTicks = 0;
     private final Map<Skill, Integer> skillExp = new EnumMap<>(Skill.class);
     private boolean ready;
@@ -154,8 +155,13 @@ public class AntibanPlugin extends Plugin {
                     if (Rs2AntibanSettings.universalAntiban)
                         Rs2Antiban.pauseScriptsForCooldown();
                     Rs2Antiban.TIMEOUT--;
-                } else if (Rs2AntibanSettings.universalAntiban && !Rs2AntibanSettings.microBreakActive && Rs2Antiban.isCombatCategory()) {
-                    Rs2Antiban.releaseCooldownPause();
+                } else if (Rs2AntibanSettings.universalAntiban) {
+                    if (Rs2Antiban.isCooldownPauseDeferred()) {
+                        if (!Rs2AntibanSettings.microBreakActive)
+                            Rs2Antiban.releaseCooldownPause();
+                    } else if (Rs2Antiban.isMiningCategory()) {
+                        Rs2Antiban.pauseScriptsForCooldown();
+                    }
                 }
             } else {
                 Rs2AntibanSettings.actionCooldownActive = false;
@@ -275,12 +281,14 @@ public class AntibanPlugin extends Plugin {
         }
 
         if (Rs2AntibanSettings.usePlayStyle) {
-            if (Rs2Antiban.getPlayStyle() == null)
+            final PlayStyle current = Rs2Antiban.getPlayStyle();
+            if (current == null)
                 return;
             if (Rs2AntibanSettings.simulateAttentionSpan && Rs2AntibanSettings.profileSwitching &&
-                    Rs2Antiban.getPlayStyle().shouldSwitchProfileBasedOnAttention()) {
-                Rs2Antiban.setPlayStyle(Rs2Antiban.getPlayStyle().switchProfile());
-                Rs2Antiban.getPlayStyle().resetPlayStyle();
+                    current.shouldSwitchProfileBasedOnAttention()) {
+                final PlayStyle next = current.switchProfile();
+                Rs2Antiban.setPlayStyle(next);
+                next.resetPlayStyle();
             }
         }
     }

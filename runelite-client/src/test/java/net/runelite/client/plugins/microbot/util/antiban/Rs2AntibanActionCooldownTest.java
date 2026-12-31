@@ -1,5 +1,6 @@
 package net.runelite.client.plugins.microbot.util.antiban;
 
+import net.runelite.api.AnimationID;
 import net.runelite.api.Skill;
 import net.runelite.api.events.GameTick;
 import net.runelite.api.events.StatChanged;
@@ -11,19 +12,31 @@ import net.runelite.client.plugins.microbot.util.combat.Rs2Combat;
 import net.runelite.client.plugins.microbot.util.inventory.Rs2Inventory;
 import net.runelite.client.plugins.microbot.util.player.Rs2Player;
 import net.runelite.client.ui.overlay.components.PanelComponent;
+import net.runelite.client.util.ColorUtil;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.mockito.MockedStatic;
+import org.mockito.Mockito;
+
+import java.awt.Color;
+import java.time.Instant;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.when;
 
 public class Rs2AntibanActionCooldownTest {
 
@@ -34,6 +47,7 @@ public class Rs2AntibanActionCooldownTest {
 		Rs2AntibanSettings.actionCooldownChance = 1.0;
 		Rs2Antiban.setTIMEOUT(0);
 		Rs2Antiban.cooldownPausedScripts = false;
+		AntibanPlugin.lastMiningAction = Instant.MIN;
 	}
 
 	@After
@@ -41,6 +55,7 @@ public class Rs2AntibanActionCooldownTest {
 		Rs2Antiban.resetAntibanSettings(true);
 		Rs2Antiban.setTIMEOUT(0);
 		Rs2Antiban.cooldownPausedScripts = false;
+		AntibanPlugin.lastMiningAction = Instant.MIN;
 	}
 
 	@Test
@@ -286,6 +301,134 @@ public class Rs2AntibanActionCooldownTest {
 	}
 
 	@Test
+	public void universalCooldownLeavesScriptsRunningWhileMiningAndCountsDownAfterwards() {
+		Rs2AntibanSettings.universalAntiban = true;
+
+		try (MockedStatic<Microbot> microbot = mockStatic(Microbot.class);
+			 MockedStatic<Rs2Player> player = mockStatic(Rs2Player.class)) {
+			Microbot.pauseAllScripts.set(false);
+			microbot.when(Microbot::isLoggedIn).thenReturn(true);
+			player.when(Rs2Player::getAnimation).thenReturn(AnimationID.MINING_DRAGON_PICKAXE);
+			Rs2Antiban.setActivity(Activity.GENERAL_MINING);
+
+			Rs2Antiban.actionCooldown();
+			assertTrue(Rs2AntibanSettings.actionCooldownActive);
+			assertFalse(Microbot.pauseAllScripts.get());
+
+			int ticks = Rs2Antiban.getTIMEOUT();
+			assertTrue(ticks >= 1);
+			for (int i = 0; i < 500; i++) {
+				AntibanPlugin.performActionBreak();
+				assertFalse(Microbot.pauseAllScripts.get());
+			}
+			assertEquals(ticks, Rs2Antiban.getTIMEOUT());
+
+			player.when(Rs2Player::getAnimation).thenReturn(-1);
+			for (int i = 0; i < ticks; i++) {
+				AntibanPlugin.performActionBreak();
+				assertTrue(Microbot.pauseAllScripts.get());
+			}
+			assertEquals(0, Rs2Antiban.getTIMEOUT());
+
+			AntibanPlugin.performActionBreak();
+			assertFalse(Rs2AntibanSettings.actionCooldownActive);
+			assertFalse(Microbot.pauseAllScripts.get());
+		} finally {
+			Microbot.pauseAllScripts.set(false);
+		}
+	}
+
+	@Test
+	public void universalCooldownPausesAsSoonAsMiningAnimationStops() {
+		Rs2AntibanSettings.universalAntiban = true;
+
+		try (MockedStatic<Microbot> microbot = mockStatic(Microbot.class);
+			 MockedStatic<Rs2Player> player = mockStatic(Rs2Player.class)) {
+			Microbot.pauseAllScripts.set(false);
+			microbot.when(Microbot::isLoggedIn).thenReturn(true);
+			player.when(Rs2Player::getAnimation).thenReturn(AnimationID.MINING_DRAGON_PICKAXE);
+			Rs2Antiban.setActivity(Activity.GENERAL_MINING);
+
+			Rs2Antiban.actionCooldown();
+			int ticks = Rs2Antiban.getTIMEOUT();
+			assertFalse(Microbot.pauseAllScripts.get());
+
+			AntibanPlugin.lastMiningAction = Instant.now().plusSeconds(60);
+			player.when(Rs2Player::getAnimation).thenReturn(-1);
+			assertTrue(Rs2Antiban.isCategoryBusy());
+			AntibanPlugin.performActionBreak();
+			assertTrue(Microbot.pauseAllScripts.get());
+			assertEquals(ticks, Rs2Antiban.getTIMEOUT());
+
+			player.when(Rs2Player::getAnimation).thenReturn(AnimationID.MINING_DRAGON_PICKAXE);
+			AntibanPlugin.performActionBreak();
+			assertFalse(Microbot.pauseAllScripts.get());
+			assertEquals(ticks, Rs2Antiban.getTIMEOUT());
+		} finally {
+			Microbot.pauseAllScripts.set(false);
+		}
+	}
+
+	@Test
+	public void miningDoesNotReleaseCooldownPauseDuringMicroBreak() {
+		Rs2AntibanSettings.universalAntiban = true;
+
+		try (MockedStatic<Microbot> microbot = mockStatic(Microbot.class);
+			 MockedStatic<Rs2Player> player = mockStatic(Rs2Player.class)) {
+			Microbot.pauseAllScripts.set(false);
+			microbot.when(Microbot::isLoggedIn).thenReturn(true);
+			player.when(Rs2Player::getAnimation).thenReturn(-1);
+			Rs2Antiban.setActivity(Activity.GENERAL_MINING);
+
+			Rs2Antiban.actionCooldown();
+			assertTrue(Microbot.pauseAllScripts.get());
+
+			player.when(Rs2Player::getAnimation).thenReturn(AnimationID.MINING_DRAGON_PICKAXE);
+			Rs2AntibanSettings.microBreakActive = true;
+			AntibanPlugin.performActionBreak();
+			assertTrue(Microbot.pauseAllScripts.get());
+
+			Rs2AntibanSettings.microBreakActive = false;
+			AntibanPlugin.performActionBreak();
+			assertFalse(Microbot.pauseAllScripts.get());
+		} finally {
+			Microbot.pauseAllScripts.set(false);
+		}
+	}
+
+	@Test
+	public void externalPauseSurvivesPendingUniversalCooldownWhileMining() {
+		Rs2AntibanSettings.universalAntiban = true;
+
+		try (MockedStatic<Microbot> microbot = mockStatic(Microbot.class);
+			 MockedStatic<Rs2Player> player = mockStatic(Rs2Player.class)) {
+			Microbot.pauseAllScripts.set(false);
+			microbot.when(Microbot::isLoggedIn).thenReturn(true);
+			player.when(Rs2Player::getAnimation).thenReturn(AnimationID.MINING_DRAGON_PICKAXE);
+			Rs2Antiban.setActivity(Activity.GENERAL_MINING);
+
+			Rs2Antiban.actionCooldown();
+			assertFalse(Microbot.pauseAllScripts.get());
+
+			Microbot.pauseAllScripts.set(true);
+			for (int i = 0; i < 10; i++) {
+				AntibanPlugin.performActionBreak();
+				assertTrue(Microbot.pauseAllScripts.get());
+			}
+
+			player.when(Rs2Player::getAnimation).thenReturn(-1);
+			int ticks = Rs2Antiban.getTIMEOUT();
+			for (int i = 0; i <= ticks; i++) {
+				AntibanPlugin.performActionBreak();
+				assertTrue(Microbot.pauseAllScripts.get());
+			}
+			assertFalse(Rs2AntibanSettings.actionCooldownActive);
+		} finally {
+			Microbot.pauseAllScripts.set(false);
+		}
+	}
+
+	@Test
 	public void universalCooldownCountsDownWithFullInventoryInInventorySkillingCategories() {
 		Rs2AntibanSettings.universalAntiban = true;
 		Activity[] activities = {Activity.GENERAL_FARMING, Activity.GENERAL_PRAYER, Activity.GENERAL_CONSTRUCTION};
@@ -369,6 +512,40 @@ public class Rs2AntibanActionCooldownTest {
 	}
 
 	@Test
+	public void profileSwitchSurvivesResetRightAfterSetPlayStyle() {
+		Rs2AntibanSettings.usePlayStyle = true;
+		Rs2AntibanSettings.simulateAttentionSpan = true;
+		Rs2AntibanSettings.profileSwitching = true;
+		PlayStyle.CAUTIOUS.resetPlayStyle();
+		PlayStyle.CAUTIOUS.setStartTime(Instant.EPOCH);
+		AntibanPlugin plugin = new AntibanPlugin();
+		AtomicBoolean armed = new AtomicBoolean();
+		AtomicReference<PlayStyle> switchedTo = new AtomicReference<>();
+
+		try (MockedStatic<Rs2Player> player = mockStatic(Rs2Player.class);
+			 MockedStatic<Rs2Antiban> antiban = mockStatic(Rs2Antiban.class, Mockito.CALLS_REAL_METHODS)) {
+			antiban.when(() -> Rs2Antiban.setPlayStyle(any())).thenAnswer(invocation -> {
+				invocation.callRealMethod();
+				if (armed.get()) {
+					switchedTo.set(invocation.getArgument(0));
+					Rs2Antiban.resetAntibanSettings(true);
+				}
+				return null;
+			});
+			Rs2Antiban.setPlayStyle(PlayStyle.CAUTIOUS);
+			armed.set(true);
+
+			plugin.onGameTick(new GameTick());
+		} finally {
+			PlayStyle.CAUTIOUS.resetPlayStyle();
+		}
+
+		assertNotNull(switchedTo.get());
+		assertNotSame(PlayStyle.CAUTIOUS, switchedTo.get());
+		assertNull(Rs2Antiban.getPlayStyle());
+	}
+
+	@Test
 	public void overlayRendersWithoutActivity() {
 		Rs2Antiban.actionCooldown();
 		PanelComponent panel = new PanelComponent();
@@ -376,5 +553,43 @@ public class Rs2AntibanActionCooldownTest {
 		Rs2Antiban.renderAntibanOverlayComponents(panel);
 
 		assertFalse(panel.getChildren().isEmpty());
+	}
+
+	@Test
+	public void overlayRendersWhenSettingsAreResetMidRender() {
+		PlayStyle.CAUTIOUS.resetPlayStyle();
+		Rs2Antiban.setPlayStyle(PlayStyle.CAUTIOUS);
+		PanelComponent baseline = new PanelComponent();
+		Rs2Antiban.renderAntibanOverlayComponents(baseline);
+
+		PanelComponent panel = new PanelComponent();
+		try (MockedStatic<ColorUtil> colorUtil = mockStatic(ColorUtil.class)) {
+			colorUtil.when(() -> ColorUtil.fromHex(anyString())).thenAnswer(invocation -> {
+				Rs2Antiban.resetAntibanSettings(true);
+				return Color.ORANGE;
+			});
+
+			Rs2Antiban.renderAntibanOverlayComponents(panel);
+		}
+
+		assertNull(Rs2Antiban.getPlayStyle());
+		assertEquals(baseline.getChildren().size(), panel.getChildren().size());
+	}
+
+	@Test
+	public void setActivitySurvivesResetWhileItAppliesTheIntensity() {
+		ActivityIntensity intensity = mock(ActivityIntensity.class);
+		when(intensity.getPlayStyle()).thenReturn(PlayStyle.CAUTIOUS);
+		when(intensity.getFrequency()).thenAnswer(invocation -> {
+			Rs2Antiban.resetAntibanSettings(true);
+			return 0.5;
+		});
+		Activity activity = mock(Activity.class);
+		when(activity.getActivityIntensity()).thenReturn(intensity);
+
+		Rs2Antiban.setActivity(activity);
+
+		assertNull(Rs2Antiban.getPlayStyle());
+		assertEquals(0.5, PlayStyle.CAUTIOUS.getFrequency(), 0.0);
 	}
 }

@@ -58,6 +58,36 @@ public class TransportExecutionRegistryTest
 	}
 
 	@Test
+	public void brineRatCavernDigUsesTheSpadeExecutorOnlyAtTheMudPatch()
+	{
+		WorldPoint origin = new WorldPoint(2748, 3732, 0);
+		WorldPoint destination = new WorldPoint(2696, 10120, 0);
+		Transport valid = new Transport(
+			origin, destination, "Brine Rat Cavern", TransportType.TRANSPORT, true,
+			"Dig", "Mud", 0, 3);
+		valid.setItemIdRequirements(Set.of(Set.of(ItemID.SPADE)));
+
+		assertEquals(TransportExecutionRegistry.Executor.BARROWS_DIG,
+			TransportExecutionRegistry.executorFor(valid).orElse(null));
+
+		Transport wrongOrigin = new Transport(
+			new WorldPoint(2749, 3732, 0), destination, "Brine Rat Cavern", TransportType.TRANSPORT, true,
+			"Dig", "Mud", 0, 3);
+		wrongOrigin.setItemIdRequirements(Set.of(Set.of(ItemID.SPADE)));
+		Transport barrowName = new Transport(
+			origin, destination, "Brine Rat Cavern", TransportType.TRANSPORT, true,
+			"Dig", "Barrow", 0, 3);
+		barrowName.setItemIdRequirements(Set.of(Set.of(ItemID.SPADE)));
+		Transport missingSpade = new Transport(
+			origin, destination, "Brine Rat Cavern", TransportType.TRANSPORT, true,
+			"Dig", "Mud", 0, 3);
+
+		assertFalse(TransportExecutionRegistry.canExecute(wrongOrigin));
+		assertFalse(TransportExecutionRegistry.canExecute(barrowName));
+		assertFalse(TransportExecutionRegistry.canExecute(missingSpade));
+	}
+
+	@Test
 	public void spellExecutorMatchesTheActualMagicActionCatalog()
 	{
 		assertTrue(TransportExecutionRegistry.canExecute(spell("Lumbridge Home Teleport")));
@@ -142,6 +172,32 @@ public class TransportExecutionRegistryTest
 	}
 
 	@Test
+	public void fossilIslandRowboatSelectsItsDestinationInTheDialogue()
+	{
+		List<Transport> toSea = Transport.loadAllFromResources().values().stream()
+			.flatMap(Set::stream)
+			.filter(transport -> transport.getType() == TransportType.BOAT)
+			.filter(transport -> "Rowboat".equals(transport.getName()))
+			.filter(transport -> new WorldPoint(3763, 3899, 0).equals(transport.getDestination()))
+			.collect(Collectors.toList());
+
+		assertEquals(2, toSea.size());
+		for (Transport transport : toSea)
+		{
+			assertEquals(TransportExecutionRegistry.Executor.TERMINAL_TRAVEL,
+				TransportExecutionRegistry.executorFor(transport).orElse(null));
+			assertEquals(TransportExecutionRegistry.TerminalTravelMode.DIALOGUE_DESTINATION,
+				TransportExecutionRegistry.terminalTravelModeFor(transport).orElse(null));
+		}
+
+		Transport lithkren = new Transport(
+			new WorldPoint(3660, 3848, 0), new WorldPoint(3583, 3973, 0), "", TransportType.BOAT, true,
+			"Travel", "Rowboat", 29916, 5);
+		assertEquals(TransportExecutionRegistry.TerminalTravelMode.DIRECT,
+			TransportExecutionRegistry.terminalTravelModeFor(lithkren).orElse(null));
+	}
+
+	@Test
 	public void wildernessObeliskFailsClosedBecauseItsLandingIsRandom()
 	{
 		Transport levelThirteenToLevelFortyFour = new Transport(
@@ -175,7 +231,7 @@ public class TransportExecutionRegistryTest
 			.collect(Collectors.toList());
 
 		assertEquals("only explicitly audited terminal rows may remain fail-closed: " + describe(unsupported),
-			41, unsupported.size());
+			35, unsupported.size());
 		assertTrue("non-terminal execution debt: " + describe(unsupported),
 			unsupported.stream().allMatch(transport ->
 				transport.getType() == TransportType.SHIP
@@ -188,7 +244,6 @@ public class TransportExecutionRegistryTest
 			"BOAT:Board:Boat", 18L,
 			"BOAT:Board:Boaty", 12L,
 			"BOAT:Talk-to:Pirate Pete", 2L,
-			"BOAT:Travel:Rowboat", 6L,
 			"SHIP:Talk-to:Captain Shanks", 3L), debtByInteraction);
 		assertEquals("all teleport spells must have a registered executor",
 			0L, unsupported.stream()

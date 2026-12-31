@@ -1,7 +1,6 @@
 package net.runelite.client.plugins.microbot;
 
 import com.google.inject.Injector;
-import it.unimi.dsi.fastutil.ints.IntSet;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
@@ -728,7 +727,8 @@ public class Microbot {
     @SneakyThrows
     @SuppressWarnings("SpellCheckingInspection")
     private static boolean togglePlugin(Plugin plugin, boolean enable) {
-        if (plugin == null) return false;
+        if (plugin == null || getPluginManager() == null) return false;
+        if (!enable && getPluginManager().isPluginAlwaysOn(plugin)) return false;
         final AtomicBoolean success = new AtomicBoolean(false);
         Runnable runnable = () -> {
             try {

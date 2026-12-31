@@ -252,18 +252,20 @@ public interface MicrobotConfig extends Config
 	@ConfigItem(
 		keyName = keyBanReports,
 		name = "Ban reports and script runtime",
-		description = "Ask me and Always send share hourly script runtime totals (script names and minutes) " +
+		description = "Default: sends without asking while this client is linked to Microbot, asks when it isn't. " +
+				"Every choice but Never send shares hourly script runtime totals (script names and minutes) " +
 				"so ban rates per script can be worked out. Without a proxy these totals carry no account info. While you play " +
 				"through a SOCKS proxy (the -proxy launch option), they also carry the account's scrambled ID, so bans can be " +
 				"linked to the proxy IP they happened on. When a botted account shows the \"account disabled\" screen: " +
 				"Ask me shows a prompt, Always send sends a report without asking (the ban type is sent as unknown, so locked " +
-				"accounts may be counted), Never send sends neither. Reports don't include your account name, email or location, " +
+				"accounts may be counted), Never send sends neither. " +
+				"Reports don't include your account name, email or location, " +
 				"only a scrambled ID. Ignored while Disable telemetry is on.",
 		position = 5,
 		section = generalSection
 	)
 	default BanReportMode banReports() {
-		return BanReportMode.ASK;
+		return BanReportMode.WHEN_LINKED;
 	}
 
 	String keyDisableInputWhileRunning = "disableInputWhileRunning";
@@ -362,6 +364,18 @@ public interface MicrobotConfig extends Config
 	default boolean allowDashboardControl()
 	{
 		return true;
+	}
+
+	@ConfigItem(
+		keyName = "dismissWelcomeAfterManualLogin",
+		name = "Click 'Click here to play' after logging in by hand",
+		description = "When you log in yourself with no plugin running, Microbot clicks the welcome screen for you.",
+		position = 13,
+		section = generalSection
+	)
+	default boolean dismissWelcomeAfterManualLogin()
+	{
+		return false;
 	}
 
 	@ConfigSection(
